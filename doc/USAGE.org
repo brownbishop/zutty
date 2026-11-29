@@ -27,7 +27,8 @@ install Zutty on other flavours of Linux.
 
 : sudo apt-get install \
 :    build-essential pkg-config python3 \
-:    libegl-dev libfreetype-dev libgles-dev libxmu-dev
+:    libegl-dev libfreetype-dev libgles-dev libxmu-dev \
+:    libharfbuzz-dev libfontconfig-dev
 
 Hint: You might need to substitute =libfreetype6-dev= for
 =libfreetype-dev= and =libgles2-mesa-dev= for =libgles-dev=.
@@ -159,6 +160,25 @@ to Zutty will be passed unaltered to the shell program.
 | =COLORTERM=          | Set to =truecolor=.                                                                                                         |
 | =WINDOWID=           | Set to the current X window id of the Zutty window.                                                                         |
 | =ZUTTY_VERSION=      | Set to the build version of Zutty.                                                                                          |
+
+** Graphics
+
+Zutty displays images sent with the DEC Sixel protocol, as produced by
+e.g. =img2sixel=, =chafa -f sixels=, =timg=, or by programs using
+libsixel or notcurses. Images become part of the terminal content:
+they scroll, are saved in the scrollback history, and are overwritten
+or erased just like text. Pixels not set by the image are transparent.
+
+Programs can find out about this support and the geometry to use:
+- Primary Device Attributes (=CSI c=) include =4= (sixel graphics).
+- =XTSMGRAPHICS= (=CSI ? Pi ; Pa ; Pv S=) reports the number of colour
+  registers (1024) and the maximum image size (4096x4096).
+- The pixel size of the text area is set in the pty window size
+  (=TIOCGWINSZ=), and reported via =CSI 14 t= (text area in pixels),
+  =CSI 16 t= (cell size in pixels) and =CSI 18 t= (size in characters).
+
+Sixel display mode (=DECSDM=, mode 80) and xterm's mode 8452 (leave the
+cursor to the right of the image) are supported.
 * Configuration
 
 Zutty has a set of configuration options, all of which have:
@@ -189,6 +209,7 @@ To view the list of options, issue =zutty -h= (short for =-help=):
 :   -cr           Cursor color
 :   -display      Display to connect to
 :   -dwfont       Double-width font to use (default: 18x18ja)
+:   -emojifont    Colour emoji font (fontconfig pattern) (default: emoji)
 :   -fg           Foreground color (default: #fff)
 :   -font         Font to use (default: 9x18)
 :   -fontsize     Font size (default: 16)
@@ -558,11 +579,35 @@ for tips on using a scalable CJK font.
 The font size to use will be defined by the main font (governed by the
 =-fontsize= option). For the double-width font to load, its geometry
 must match this predetermined cell size (times two horizontally). It
-is not an error if no suitable font is found. A warning will be logged
-on startup, and the program will draw empty boxes in place of any
-double-width characters. In such case, as only the ability to render
-these characters is missing, it is still possible to select them in
-Zutty and paste into a different program that is able to display them.
+is not an error if no suitable font is found: double-width characters
+will then be taken from fallback fonts (see below).
+
+:   -emojifont   Colour emoji font (fontconfig pattern) (default: emoji)
+
+Characters that are not found in the fonts given by =-font= and
+=-dwfont= are looked up in other installed fonts via fontconfig,
+preferring fonts similar to the main font. Glyphs from such fallback
+fonts are scaled down, if needed, and centered to fit the cell.
+
+Emoji with emoji presentation (by default, or requested by U+FE0F) are
+taken from a colour emoji font, located via fontconfig using the
+pattern given by this option. Colour bitmap (CBDT, sbix) and layered
+(COLR) emoji fonts are supported. Emoji sequences (skin tones, flags,
+ZWJ sequences such as family emoji) are rendered as a single glyph
+when the font supports them.
+
+Font fallback can be turned off by setting the =fontFallback= resource
+to =false=; characters missing from the configured fonts are then
+displayed as the missing-glyph marker of the main font (or a box).
+
+If the font given by =-font= cannot be found under the font path,
+Zutty asks fontconfig for a matching font, or else uses the system's
+default monospace font, rather than refusing to start.
+
+Character widths do not depend on the locale: Zutty has a built-in
+table derived from Unicode 15.1 (East Asian Width and general category
+data), so that emoji and CJK characters are always double-width and
+combining characters are drawn over the preceding character.
 
 :   -fontsize    Font size (default: 16)
 
@@ -872,6 +917,14 @@ the ability to generate raw control characters (such as =NUL= via
 Control-2, =ESC= via Control-3, etc).  See the relevant table in the
 [[./KEYS.html#Special key
  combinations][key mapping reference]] for several examples.
+
+*** fontFallback
+
+The resource =fontFallback= is a boolean (default: =true=) controlling
+whether characters missing from the configured fonts are looked up in
+other installed fonts via fontconfig (including a colour emoji font,
+see =-emojifont=). Set it to =false= to only ever use the configured
+fonts.
 
 *** Base palette colors
 
