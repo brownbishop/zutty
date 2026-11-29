@@ -39,6 +39,8 @@ namespace zutty
 
 #if defined(FREEBSD)
    static constexpr const char* fontpath = "/usr/local/share/fonts";
+#elif defined(NETBSD)
+   static constexpr const char* fontpath = "/usr/X11R7/lib/X11/fonts";
 #elif defined(OPENBSD)
    static constexpr const char* fontpath = "/usr/X11R6/lib/X11/fonts";
 #else
@@ -73,6 +75,7 @@ namespace zutty
       {"shell",       SepArg,   nullptr,   nullptr,   "Shell program to run"},
       {"showWraps",   NoArg,    "true",    "false",   "Show wrap marks at right margin"},
       {"title",       SepArg,   nullptr,   "Zutty",   "Window title"},
+      {"T",           SepArg,   nullptr,   nullptr,   "Equivalent to -title"},
       {"quiet",       NoArg,    "true",    "false",   "Silence logging output"},
       {"verbose",     NoArg,    "true",    "false",   "Output info messages"},
       {"e",           SkipLn,   nullptr,   nullptr,   "Command line to run"},
@@ -84,6 +87,8 @@ namespace zutty
    static const std::vector <ResourceDesc> resourceTable = {
       // resource           hardDefault    helpDescr
       {"altSendsEscape",    "true",        "Encode Alt key as ESC prefix"},
+      {"bellIsAudible",     "true",        "Invoke audible bell (XBell) on ^G"},
+      {"bellIsUrgent",      "false",       "Signal bell to WM as Urgency Hint"},
       {"modifyOtherKeys",   "1",           "Key modifier encoding level; 0..2"},
       {"color0",            "#000000",     "Palette color 0"},
       {"color1",            "#cd0000",     "Palette color 1"},
@@ -103,6 +108,11 @@ namespace zutty
       {"color15",           "#ffffff",     "Palette color 15"},
    };
 
+   enum class OptionSource
+   {  // in order of increasing precedence:
+      NONE, HardDefault, ResourceCfg, CmdLine
+   };
+
    struct Options
    {
       // N.B.: no static initializers - will decode hardDefault fields above!
@@ -119,12 +129,15 @@ namespace zutty
       const char* name;
       const char* shell;
       const char* title;
+      OptionSource titleSource = OptionSource::NONE;
       Color bg;
       Color cr;
       Color fg;
       bool altScrollMode;
       bool altSendsEscape;
       bool autoCopyMode;
+      bool bellIsAudible;
+      bool bellIsUrgent;
       bool boldColors;
       bool glinfo;
       bool login;

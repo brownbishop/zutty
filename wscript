@@ -54,11 +54,15 @@ def configure(cfg):
                              ['-DBSD', '-DOPENBSD', '-I/usr/X11R6/include'])
         cfg.env.append_value('LINKFLAGS', ['-L/usr/X11R6/lib'])
     elif platform == 'NetBSD':
-        cfg.env.append_value('CXXFLAGS', ['-DBSD'])
+        cfg.env.append_value('CXXFLAGS', ['-DBSD', '-DNETBSD'])
     elif platform == 'Darwin':
         cfg.env.append_value('CXXFLAGS', ['-DMACOS'])
     elif platform == 'SunOS':
         cfg.env.append_value('CXXFLAGS', ['-DSOLARIS'])
+    elif platform == 'GNU/kFreeBSD':
+        cfg.env.append_value('CXXFLAGS', ['-DBSD'])
+    elif platform == 'GNU':
+        cfg.env.append_value('CXXFLAGS', ['-DGNU'])
     else:
         Logs.error ('Unknown platform: {}'.format (platform))
         sys.exit (1)

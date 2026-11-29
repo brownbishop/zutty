@@ -23,6 +23,7 @@
 #include "renderer.h"
 #include "selmgr.h"
 #include "vterm.h"
+#include "wm_icons.h"
 
 #include <cassert>
 #include <langinfo.h>
@@ -45,17 +46,20 @@ using zutty::Vterm;
 using zutty::VtKey;
 using zutty::VtModifier;
 using zutty::Renderer;
+using zutty::SelectionManager;
 
 static std::unique_ptr <Fontpack> fontpk = nullptr;
 static std::unique_ptr <Renderer> renderer = nullptr;
 static std::unique_ptr <Vterm> vt = nullptr;
-static std::unique_ptr <zutty::SelectionManager> selMgr = nullptr;
+static std::unique_ptr <SelectionManager> selMgr = nullptr;
 
 static Display* xDisplay = nullptr;
 static Window xWindow;
 static Atom wmDeleteMessage;
+static XWMHints wmHints;
 static XSizeHints sizeHints;
 static Colormap colormap;
+static Time lastX11EventTime = 0;
 
 static void
 convertColor (const zutty::Color& color, XColor& xcolor)
@@ -106,6 +110,29 @@ setXCursor ()
 }
 
 static void
+setUtf8prop (const char* prop_name, const std::string & value)
+{
+   Atom utf8 = XInternAtom (xDisplay, "UTF8_STRING", false);
+   Atom prop = XInternAtom (xDisplay, prop_name, false);
+   XChangeProperty (xDisplay, xWindow, prop, utf8, 8, PropModeReplace,
+                    (const unsigned char*) value.data (), value.size ());
+}
+
+static void
+setXWindowName (const std::string & name)
+{
+   XStoreName (xDisplay, xWindow, name.c_str ());
+   setUtf8prop ("_NET_WM_NAME", name);
+}
+
+static void
+setXWindowIconName (const std::string & name)
+{
+   XSetIconName (xDisplay, xWindow, name.c_str ());
+   setUtf8prop ("_NET_WM_ICON_NAME", name);
+}
+
+static void
 makeXWindow (const char* name, int width, int height, int px, int py,
              EGLDisplay eglDpy, EGLContext& eglCtx, EGLSurface& eglSurface)
 {
@@ -132,7 +159,8 @@ makeXWindow (const char* name, int width, int height, int px, int py,
 
    root = RootWindow (xDisplay, DefaultScreen (xDisplay));
 
-   if (!eglChooseConfig (eglDpy, eglAttrs, &config, 1, &numConfigs)) {
+   if (!eglChooseConfig (eglDpy, eglAttrs, &config, 1, &numConfigs))
+   {
       logE << "Couldn't get an EGL visual config" << std::endl;
       exit(1);
    }
@@ -140,7 +168,8 @@ makeXWindow (const char* name, int width, int height, int px, int py,
    assert (config);
    assert (numConfigs > 0);
 
-   if (!eglGetConfigAttrib (eglDpy, config, EGL_NATIVE_VISUAL_ID, &vid)) {
+   if (!eglGetConfigAttrib (eglDpy, config, EGL_NATIVE_VISUAL_ID, &vid))
+   {
       logE << "eglGetConfigAttrib() failed" << std::endl;
       exit (1);
    }
@@ -176,7 +205,6 @@ makeXWindow (const char* name, int width, int height, int px, int py,
       classHint.res_name = (char *)opts.name;
       classHint.res_class = (char *)"Zutty";
 
-      XWMHints wmHints;
       wmHints.input = true;
       wmHints.initial_state = NormalState;
       wmHints.flags = InputHint | StateHint;
@@ -197,11 +225,25 @@ makeXWindow (const char* name, int width, int height, int px, int py,
    }
 
    {
+      std::string title {name};
+      setXWindowName (title);
+      setXWindowIconName (title);
+   }
+
+   {
       // set NET_WM_PID to the process ID to link the window to the pid
       Atom _NET_WM_PID = XInternAtom (xDisplay, "_NET_WM_PID", false);
       pid_t pid = getpid ();
       XChangeProperty (xDisplay, xWindow, _NET_WM_PID, XA_CARDINAL,
                        32, PropModeReplace, (unsigned char *)&pid, 1);
+   }
+
+   {
+      // set NET_WM_ICON to wm_icons [] (16x16 and 32x32 32-bit cardinal ARGB)
+      Atom _NET_WM_ICON = XInternAtom (xDisplay, "_NET_WM_ICON", false);
+      XChangeProperty (xDisplay, xWindow, _NET_WM_ICON, XA_CARDINAL,
+                       32, PropModeReplace, (const unsigned char*) wm_icons,
+                       sizeof (wm_icons) / sizeof (wm_icons [0]));
    }
 
    wmDeleteMessage = XInternAtom (xDisplay, "WM_DELETE_WINDOW", False);
@@ -400,6 +442,9 @@ startShell (const char* execPath, const char* const argv[])
       if (setenv ("TERM", "xterm-256color", 1) < 0)
          SYS_ERROR ("setenv TERM");
 
+      if (setenv ("COLORTERM", "truecolor", 1) < 0)
+         SYS_ERROR ("setenv COLORTERM");
+
       if (execvp (execPath, (char * const *) argv) < 0)
          SYS_ERROR ("execvp of ", execPath);
    }
@@ -416,17 +461,7 @@ convertKeyState (KeySym ks, unsigned int state)
 {
    VtModifier mod = VtModifier::none;
    if (state & ShiftMask)
-      switch (ks)
-      {
-      // Discard shift state for certain keypad keys, since that is implicit in
-      // the fact that we received these keysyms instead of XK_KP_Home, etc.
-      case XK_KP_Decimal:
-      case XK_KP_0: case XK_KP_1: case XK_KP_2: case XK_KP_3: case XK_KP_4:
-      case XK_KP_5: case XK_KP_6: case XK_KP_7: case XK_KP_8: case XK_KP_9:
-         break;
-      default:
-         mod = mod | VtModifier::shift;
-      }
+      mod = mod | VtModifier::shift;
    if (state & ControlMask)
       mod = mod | VtModifier::control;
    if (state & Mod1Mask)
@@ -485,7 +520,8 @@ onKeyPress (XEvent& event, XIC& xic, int ptyFd)
    }
    if (ks == XK_C && mod == VtModifier::shift_control)
    {
-      selMgr->copySelection (selMgr->getClipboard (), selMgr->getPrimary ());
+      selMgr->copySelection (selMgr->getClipboard (), selMgr->getPrimary (),
+                             xkevt.time);
       return false;
    }
    if (ks == XK_V && mod == VtModifier::shift_control)
@@ -493,7 +529,7 @@ onKeyPress (XEvent& event, XIC& xic, int ptyFd)
       selMgr->getSelection (selMgr->getClipboard (), xkevt.time, pasteCb);
       return false;
    }
-   if ((ks == XK_Insert || ks == XK_KP_Insert) && mod == VtModifier::shift)
+   if (ks == XK_Insert && mod == VtModifier::shift)
    {
       selMgr->getSelection (selMgr->getPrimary (), xkevt.time, pasteCb);
       return false;
@@ -505,34 +541,26 @@ onKeyPress (XEvent& event, XIC& xic, int ptyFd)
       return false;
    }
 
-   if (xkevt.state & Mod2Mask) // NumLock is on
+   if (! (xkevt.state & Mod2Mask)) // NumLock is off
    {
-      // Special hack for those numpad keys whose X keysyms as
-      // reported by X do not reflect the NumLock state. Most keys do
-      // not have this problem, e.g., the numpad's up arrow key is
-      // XK_KP_Up with NumLock off, but the same key is XK_KP_8 with
-      // NumLock on. Thus, we can naturally handle them as separate.
-      //
-      // This hack allows us to bind different translation sequences
-      // to the rest of the keys whose keysyms do not depend on NumLock.
-      // N.B.: since we do not want anything fancy, just the key
-      // literals, we do not need matching KEYSEND clauses for these
-      // below; we will fall through to the default branch, which does
-      // what we want.
-
+      // Certain X keysyms are mutated depending on the Shift state,
+      // which is redundant as the Shift modifier state is observed as
+      // well. Here we reverse these transforms.
       switch (ks)
       {
-      case XK_KP_Space:      ks = XK_space;     break;
-      case XK_KP_Tab:        ks = XK_Tab;       break;
-      case XK_KP_Enter:      ks = XK_Return;    break;
-      case XK_KP_Add:        ks = XK_plus;      break;
-      case XK_KP_Subtract:   ks = XK_minus;     break;
-      case XK_KP_Multiply:   ks = XK_asterisk;  break;
-      case XK_KP_Divide:     ks = XK_slash;     break;
-      case XK_KP_Separator:  ks = XK_comma;     break;
-      case XK_KP_Decimal:    ks = XK_period;    break;
-      case XK_KP_Equal:      ks = XK_equal;     break;
-      default: break;
+      case XK_KP_Decimal:    ks = XK_KP_Delete; break;
+      case XK_KP_0:          ks = XK_KP_Insert; break;
+      case XK_KP_1:          ks = XK_KP_End;    break;
+      case XK_KP_2:          ks = XK_KP_Down;   break;
+      case XK_KP_3:          ks = XK_KP_Next;   break;
+      case XK_KP_4:          ks = XK_KP_Left;   break;
+      case XK_KP_5:          ks = XK_KP_Begin;  break;
+      case XK_KP_6:          ks = XK_KP_Right;  break;
+      case XK_KP_7:          ks = XK_KP_Home;   break;
+      case XK_KP_8:          ks = XK_KP_Up;     break;
+      case XK_KP_9:          ks = XK_KP_Prior;  break;
+      default:
+         break;
       }
    }
 
@@ -667,6 +695,17 @@ onKeyPress (XEvent& event, XIC& xic, int ptyFd)
       KEYIGN (XK_ISO_Level5_Shift);
       KEYIGN (XK_ISO_Level5_Latch);
       KEYIGN (XK_ISO_Level5_Lock);
+      KEYIGN (XK_ISO_Group_Shift);
+      KEYIGN (XK_ISO_Group_Latch);
+      KEYIGN (XK_ISO_Group_Lock);
+      KEYIGN (XK_ISO_Next_Group);
+      KEYIGN (XK_ISO_Next_Group_Lock);
+      KEYIGN (XK_ISO_Prev_Group);
+      KEYIGN (XK_ISO_Prev_Group_Lock);
+      KEYIGN (XK_ISO_First_Group);
+      KEYIGN (XK_ISO_First_Group_Lock);
+      KEYIGN (XK_ISO_Last_Group);
+      KEYIGN (XK_ISO_Last_Group_Lock);
 
 #undef KEYIGN
 
@@ -722,12 +761,20 @@ mouseProtoSend (MouseTrackingEnc enc, int eventType, unsigned int modstate,
    }
    else // normal button encoding
    {
-      if (button == 4)
-         cb = 64; // Mouse wheel up
-      else if (button == 5)
-         cb = 65; // Mouse wheel down
-      else
-         cb = button - 1; // Mouse button 1..3
+      switch (button)
+      {
+      case 1: cb = 0; break;
+      case 2: cb = 1; break;
+      case 3: cb = 2; break;
+      case 4: cb = 64; break;   // wheel up
+      case 5: cb = 65; break;   // wheel down
+      case 6: cb = 66; break;   // wheel left
+      case 7: cb = 67; break;   // wheel right
+      case 8: cb = 128; break;
+      case 9: cb = 129; break;
+      case 10: cb = 130; break;
+      case 11: cb = 131; break;
+      }
    }
 
    if (modstate & ShiftMask) cb += 4;
@@ -774,7 +821,7 @@ onButtonPressMouseProto (XButtonEvent& xbevt,
 {
    uint16_t cx, cy;
 
-   if (xbevt.button > 5)
+   if (xbevt.button > 11)
       return;
 
    switch (mouseTrk.mode)
@@ -904,7 +951,8 @@ onButtonRelease (XButtonEvent& xbevt, bool& holdPtyIn)
          selMgr->setSelection (selMgr->getPrimary (), xbevt.time, utf8_sel);
          if (opts.autoCopyMode)
             selMgr->copySelection (selMgr->getClipboard (),
-                                   selMgr->getPrimary ());
+                                   selMgr->getPrimary (),
+                                   xbevt.time);
       }
    }
    break;
@@ -980,16 +1028,21 @@ x11Event (XEvent& event, XIC& xic, int ptyFd, bool& destroyed, bool& holdPtyIn)
       destroyed = true;
       return true;
    case KeyPress:
+      lastX11EventTime = event.xkey.time;
       return onKeyPress (event, xic, ptyFd);
    case KeyRelease:
+      lastX11EventTime = event.xkey.time;
       break;
    case ButtonPress:
+      lastX11EventTime = event.xbutton.time;
       onButtonPress (event.xbutton, holdPtyIn);
       break;
    case ButtonRelease:
+      lastX11EventTime = event.xbutton.time;
       onButtonRelease (event.xbutton, holdPtyIn);
       break;
    case MotionNotify:
+      lastX11EventTime = event.xmotion.time;
       onMotionNotify (event.xmotion);
       break;
    case FocusIn:
@@ -1003,17 +1056,21 @@ x11Event (XEvent& event, XIC& xic, int ptyFd, bool& destroyed, bool& holdPtyIn)
       vt->setHasFocus (false);
       break;
    case PropertyNotify:
+      lastX11EventTime = event.xproperty.time;
       selMgr->onPropertyNotify (event.xproperty);
       break;
    case SelectionClear:
+      lastX11EventTime = event.xselectionclear.time;
       if (event.xselectionclear.selection == selMgr->getPrimary ())
          vt->selectClear ();
       selMgr->onSelectionClear (event.xselectionclear);
       break;
    case SelectionNotify:
+      lastX11EventTime = event.xselection.time;
       selMgr->onSelectionNotify (event.xselection);
       break;
    case SelectionRequest:
+      lastX11EventTime = event.xselectionrequest.time;
       selMgr->onSelectionRequest (event.xselectionrequest);
       break;
    default:
@@ -1075,14 +1132,14 @@ handleOsc (int cmd, const std::string& arg)
    switch (cmd)
    {
    case 0: // Change Icon Name & Window Title
-      XStoreName (xDisplay, xWindow, arg.c_str ());
-      XSetIconName (xDisplay, xWindow, arg.c_str ());
+      setXWindowName (arg);
+      setXWindowIconName (arg);
       break;
    case 1: // Change Icon Name
-      XSetIconName (xDisplay, xWindow, arg.c_str ());
+      setXWindowIconName (arg);
       break;
    case 2: // Change Window Title
-      XStoreName (xDisplay, xWindow, arg.c_str ());
+      setXWindowName (arg);
       break;
    case 52: // Manipulate Selection Data
    {
@@ -1118,7 +1175,7 @@ handleOsc (int cmd, const std::string& arg)
          // Iterate through targets via callback in continuation-passing style
          auto it = targets.begin ();
          auto iend = targets.end ();
-         zutty::SelectionManager::PasteCallbackFn getSelectionCb =
+         SelectionManager::PasteCallbackFn getSelectionCb =
             [&] (bool success, const std::string& content)
             {
                if (success)
@@ -1129,19 +1186,19 @@ handleOsc (int cmd, const std::string& arg)
                }
                else if (++it != iend)
                {
-                  selMgr->getSelection (*it, CurrentTime,
+                  selMgr->getSelection (*it, lastX11EventTime,
                                         std::move (getSelectionCb));
                }
             };
          if (it != iend)
-            selMgr->getSelection (*it, CurrentTime, std::move (getSelectionCb));
+            selMgr->getSelection (*it, lastX11EventTime, std::move (getSelectionCb));
       }
       else
       {
          for (const auto& target: targets)
          {
             std::string content = zutty::base64::decode (pd);
-            selMgr->setSelection (target, CurrentTime, content);
+            selMgr->setSelection (target, lastX11EventTime, content);
          }
       }
    }
@@ -1149,6 +1206,21 @@ handleOsc (int cmd, const std::string& arg)
    default:
       logU << "unhandled OSC: '" << cmd << ";" << arg << "'" << std::endl;
       break;
+   }
+}
+
+static void
+handleBell ()
+{
+   if (opts.bellIsAudible)
+   {
+      XBell (xDisplay, 0);
+   }
+
+   if (opts.bellIsUrgent)
+   {
+      wmHints.flags |= XUrgencyHint;
+      XSetWMHints (xDisplay, xWindow, &wmHints);
    }
 }
 
@@ -1198,7 +1270,7 @@ static int
 handleXError (Display* dpy, XErrorEvent* ev)
 {
    logE << "Exiting on received X error event:" << std::endl;
-   XmuPrintDefaultErrorMessage(dpy, ev, stdout);
+   XmuPrintDefaultErrorMessage (dpy, ev, stdout);
    fflush (stdout);
 
    renderer = nullptr; // ~Renderer () shuts down renderer thread
@@ -1295,7 +1367,8 @@ main (int argc, char* argv[])
    if (argc > 2 && strcmp (argv [1], "-e") == 0)
    {
       shArgv = argv + 2;
-      opts.title = argv [2];
+      if (opts.titleSource != zutty::OptionSource::CmdLine)
+         opts.title = argv [2];
       strncpy (progPath, argv [2], PATH_MAX-1);
    }
    else if (argc == 2)
@@ -1388,13 +1461,15 @@ main (int argc, char* argv[])
       return -1;
    }
 
-   selMgr = std::make_unique <zutty::SelectionManager> (xDisplay, xWindow);
+   selMgr = std::make_unique <SelectionManager> (xDisplay, xWindow);
 
    renderer = std::make_unique <Renderer> (
       [eglDpy, eglSurface, eglCtx] ()
       {
          if (!eglMakeCurrent (eglDpy, eglSurface, eglSurface, eglCtx))
             throw std::runtime_error ("Error: eglMakeCurrent() failed");
+         if (!eglSwapInterval (eglDpy, 0))
+            throw std::runtime_error ("Error: eglSwapInterval() failed");
          if (opts.glinfo)
             printGLInfo (eglDpy);
       },
@@ -1411,6 +1486,7 @@ main (int argc, char* argv[])
    vt->setRefreshHandler ([] (const zutty::Frame& f) { renderer->update (f); });
    vt->setOscHandler ([] (int cmd, const std::string& arg)
                       { handleOsc (cmd, arg); });
+   vt->setBellHandler ([] () { handleBell (); });
 
    // We might not get a ConfigureNotify event when the window first appears:
    vt->resize (winWidth, winHeight);

@@ -238,6 +238,7 @@ namespace zutty
    Vterm::resetScreen ()
    {
       showCursorMode = true;
+      cursorStyle = CharVdev::Cursor::Style::filled_block;
       autoWrapMode = true;
       autoNewlineMode = false;
       keyboardLocked = false;
@@ -264,7 +265,9 @@ namespace zutty
    inline void
    Vterm::resetAttrs ()
    {
-      reverseVideo = false;
+      attrs.inverse = 0;
+      attrs.conceal = 0;
+      attrs.crossedout = 0;
       fg = &attrs.fg;
       bg = &attrs.bg;
 
@@ -429,7 +432,7 @@ namespace zutty
    inline void
    Vterm::insertRows (uint16_t startY, uint16_t count)
    {
-      for (uint16_t pY = marginBottom - count - 1; pY >= startY; --pY)
+      for (int pY = marginBottom - count - 1; pY >= startY; --pY)
       {
          copyRow (pY + count, pY);
          if (!pY) break;
@@ -563,7 +566,13 @@ namespace zutty
    {
       TRACE_FUN;
       if (esc_IND ())
-         cf->eraseInRow (posY, posX, nColsEff - posX, attrs);
+      {
+         CharVdev::Cell eraseAttrs = attrs;
+         eraseAttrs.inverse = 0;
+         eraseAttrs.conceal = 0;
+         eraseAttrs.crossedout = 0;
+         cf->eraseInRow (posY, posX, nColsEff - posX, eraseAttrs);
+      }
    }
 
    inline void
@@ -615,7 +624,10 @@ namespace zutty
       {
          cf->setCursorPos (posY, posX);
          using CS = CharVdev::Cursor::Style;
-         cf->setCursorStyle (hasFocus ? CS::filled_block : CS::hollow_block);
+         CS cs = cursorStyle;
+         if (!hasFocus && cursorStyle == CS::filled_block)
+            cs = CS::hollow_block;
+         cf->setCursorStyle (cs);
       }
    }
 
@@ -729,6 +741,21 @@ namespace zutty
       int arg = inputOps [0] ? inputOps [0] : 1u;
       arg = std::min (arg, nColsEff - hMargin);
       insertCols (hMargin, arg);
+      setState (InputState::Normal);
+   }
+
+   inline void
+   Vterm::csi_DECSCUSR ()
+   {
+      TRACE_FUN;
+      int arg = inputOps [0] ? inputOps [0] : 1u;
+      using CS = CharVdev::Cursor::Style;
+      switch (arg)
+      {
+      case 3: case 4: cursorStyle = CS::underline; break;
+      case 5: case 6: cursorStyle = CS::bar; break;
+      default: cursorStyle = CS::filled_block; break;
+      }
       setState (InputState::Normal);
    }
 
@@ -1213,7 +1240,7 @@ namespace zutty
          arg = std::min (arg, len);
          len -= arg;
 
-         if (cf->getCell (posY, posX + arg + len - 1).wrap)
+         if (len > 0 && cf->getCell (posY, posX + arg + len - 1).wrap)
          {
             // maintain wrap bit invariance at EOL
             cf->getCell (posY, posX + arg + len - 1).wrap = 0;
@@ -1508,7 +1535,7 @@ namespace zutty
    Vterm::setFgFromPalIx ()
    {
       if (fgPalIx < 0)
-         *fg = opts.fg;
+         *fg = rgb_fg;
       else if (opts.boldColors && attrs.bold && fgPalIx >= 0 && fgPalIx <= 7)
          *fg = palette256 [fgPalIx + 8];
       else
@@ -1519,7 +1546,7 @@ namespace zutty
    Vterm::setBgFromPalIx ()
    {
       if (bgPalIx < 0)
-         *bg = opts.bg;
+         *bg = rgb_bg;
       else
          *bg = palette256 [bgPalIx];
    }
@@ -1540,7 +1567,8 @@ namespace zutty
             attrs.italic = 0;
             attrs.underline = 0;
             attrs.inverse = 0;
-            reverseVideo = false;
+            attrs.conceal = 0;
+            attrs.crossedout = 0;
             fg = &attrs.fg;
             bg = &attrs.bg;
             fgPalIx = defaultFgPalIx;
@@ -1553,17 +1581,9 @@ namespace zutty
          case 3: attrs.italic = 1; break;
          case 4: attrs.underline = 1; break;
          case 5: /* blink on */ break;
-         case 7:
-            if (!reverseVideo)
-            {
-               fg = &attrs.bg;
-               bg = &attrs.fg;
-               reverseVideo = true;
-               setFgFromPalIx ();
-               setBgFromPalIx ();
-            }
-            break;
-         case 8: logU << "attr.: concealed" << std::endl; break;
+         case 7: attrs.inverse = 1; break;
+         case 8: attrs.conceal = 1; break;
+         case 9: attrs.crossedout = 1; break;
          case 10: attrs.bold = 0; attrs.italic = 0; setFgFromPalIx (); break;
          case 11: attrs.bold = 1; attrs.italic = 0; setFgFromPalIx (); break;
          case 12: attrs.bold = 0; attrs.italic = 1; setFgFromPalIx (); break;
@@ -1573,19 +1593,11 @@ namespace zutty
             break;
          case 22: attrs.bold = 0; setFgFromPalIx (); break;
          case 23: attrs.italic = 0; break;
-         case 25: /* blink off */ break;
          case 24: attrs.underline = 0; break;
-         case 27:
-            if (reverseVideo)
-            {
-               fg = &attrs.fg;
-               bg = &attrs.bg;
-               reverseVideo = false;
-               setFgFromPalIx ();
-               setBgFromPalIx ();
-            }
-            break;
-         case 28: logU << "attr.: revealed (conceal off)" << std::endl; break;
+         case 25: /* blink off */ break;
+         case 27: attrs.inverse = 0; break;
+         case 28: attrs.conceal = 0; break;
+         case 29: attrs.crossedout = 0; break;
 
          // standard foregrounds (bright if bold)
          case 30: case 31: case 32: case 33: case 34: case 35: case 36: case 37:
@@ -1604,9 +1616,11 @@ namespace zutty
                break;
             case 2:
                if (k >= nInputOps - 3) break;
-               (*fg).red   = inputOps [++k];
-               (*fg).green = inputOps [++k];
-               (*fg).blue  = inputOps [++k];
+               rgb_fg.red   = inputOps [++k];
+               rgb_fg.green = inputOps [++k];
+               rgb_fg.blue  = inputOps [++k];
+               fgPalIx = -1;
+               setFgFromPalIx ();
                break;
             default:
                break;
@@ -1631,9 +1645,11 @@ namespace zutty
                break;
             case 2:
                if (k >= nInputOps - 3) break;
-               (*bg).red   = inputOps [++k];
-               (*bg).green = inputOps [++k];
-               (*bg).blue  = inputOps [++k];
+               rgb_bg.red   = inputOps [++k];
+               rgb_bg.green = inputOps [++k];
+               rgb_bg.blue  = inputOps [++k];
+               bgPalIx = -1;
+               setBgFromPalIx ();
                break;
             default:
                break;
@@ -1659,6 +1675,8 @@ namespace zutty
             break;
          }
       }
+      rgb_fg = opts.fg;
+      rgb_bg = opts.bg;
       setState (InputState::Normal);
    }
 
@@ -1779,9 +1797,7 @@ namespace zutty
       }
       else
       {
-         std::ostringstream oss;
-         oss << "\eP0$r" << arg.substr (2) << "\e\\";
-         writePty (oss.str ().c_str ());
+         writePty ("\eP0$r\e\\");
       }
    }
 
@@ -1913,6 +1929,7 @@ namespace zutty
       {
       case 0:
          // Reset all options to initial values
+         modifyOtherKeys = opts.modifyOtherKeys;
          break;
       case 1:
          inputOps [1] = 0;
@@ -1955,6 +1972,41 @@ namespace zutty
             }
             break;
          }
+      }
+
+      setState (InputState::Normal);
+   }
+
+   inline void
+   Vterm::csi_XTQMODKEYS ()
+   {
+      TRACE_FUN;
+
+      std::ostringstream oss;
+
+      switch (nInputOps)
+      {
+      case 0:
+         inputOps [0] = 1;
+         nInputOps = 1;
+         // fall through
+      case 1:
+         switch (inputOps [0])
+         {
+         case 0: case 1: case 2:
+            oss << "\e[>" << inputOps [0] << "m";
+            writePty (oss.str ().data (), oss.str ().size ());
+            break;
+         case 4:
+            oss << "\e[>4;" << (int)modifyOtherKeys << "m";
+            writePty (oss.str ().data (), oss.str ().size ());
+            break;
+         default:
+            logI << "XTQMODKEYS: illegal argument "
+                 << inputOps [0] << std::endl;
+            break;
+         }
+         break;
       }
 
       setState (InputState::Normal);

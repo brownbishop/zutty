@@ -4,9 +4,19 @@
 
 * Installation
 
-You will probably need to install Zutty from source. This is not as
+Nowadays Zutty comes packaged by most major Linux distributions as
+well as BSDs, so you might want to install Zutty from a package
+provided by your Linux distro or BSD port. It is recommended that you
+check whether it is up-to-date. Refuse anything older than the latest
+published release (and ask your package provider to update it). Please
+refer to [[https://git.hq.sig7.se/zutty.git/tags][git tags]] for authoritative release information.
+
+If you want to run the very latest commit, you will probably need to
+install Zutty from source. You will also have to do this if you want
+to make your own modifications and debug the program. This is not as
 scary as it might seem, because Zutty has very few dependencies and is
-a relatively small program.
+a relatively small program. Below are all the steps you need to go
+through.
 
 ** 1. Install build dependencies
 
@@ -27,20 +37,14 @@ favourite Internet search engine.
 ** 2. Obtain the source
 
 Clone the source from git:
-: git clone https://github.com/tomszilagyi/zutty.git
+: git clone https://git.hq.sig7.se/zutty.git
 : cd zutty
-
-Alternatively, to download a compressed tarball of a certain release
-version, go to https://github.com/tomszilagyi/zutty/releases, download
-the tarball you want (we recommend the latest one), and uncompress it.
-Further steps assume that your working directory is within the
-uncompressed directory, so =cd= into it!
 
 ** 3. Configure the source
 
-You are supposed to be inside the repository (or release) directory
-structure, i.e., the =zutty= directory created above should be your
-working directory. Issue this command:
+You are supposed to be inside the repository directory structure,
+i.e., the =zutty= directory created above should be your working
+directory. Issue this command:
 
 : ./waf configure
 
@@ -152,6 +156,7 @@ to Zutty will be passed unaltered to the shell program.
 | =DISPLAY=            | Set to the current X display.                                                                                               |
 | =SHELL=              | Set to the full (resolved) pathname of the shell being run; unset if the program is not a valid shell as per =/etc/shells=. |
 | =TERM=               | Set to =xterm-256color=.                                                                                                    |
+| =COLORTERM=          | Set to =truecolor=.                                                                                                         |
 | =WINDOWID=           | Set to the current X window id of the Zutty window.                                                                         |
 | =ZUTTY_VERSION=      | Set to the build version of Zutty.                                                                                          |
 * Configuration
@@ -199,6 +204,7 @@ To view the list of options, issue =zutty -h= (short for =-help=):
 :   -shell        Shell program to run
 :   -showWraps    Show wrap marks at right margin
 :   -title        Window title (default: Zutty)
+:   -T            Equivalent to -title
 :   -quiet        Silence logging output
 :   -verbose      Output info messages
 :   -e            Command line to run
@@ -416,11 +422,15 @@ to see this when debugging Zutty or an application writing text at the
 right margin.
 
 :   -title        Window title (default: Zutty)
+:   -T            Equivalent to -title
 
-Set the title of the Zutty window. This might be overridden by usage
-of the =-e= option (setting the title to the basename of the program
-to be run), or at any later time by escape sequences output by the
-shell (or any program executed by it).
+Set the title of the Zutty window. A title configured in the X
+resource database will be overridden by usage of the =-e= option,
+which sets the title to the basename of the program to be run. Passing
+the title on the command line takes precedence over the title implied
+by =-e=.  In any case, the title can be overridden at runtime by
+escape sequences output by the shell (or any program executed by it).
+If both =-title= and =-T= are given the value of =-T= will be used.
 
 ** Shell/command specification
 
@@ -475,7 +485,8 @@ behaviour of =xterm=, and follows these steps:
 
 This option specifies the command line (program and arguments) to be
 run in the Zutty terminal window. It also sets the window title to the
-basename of the program to be executed.
+basename of the program to be executed, unless the title is explicitly
+set by passing =-title= on the command line.
 
 Note that this must be the last option on the command line, as
 everything after it will be passed verbatim to the spawned child
@@ -598,7 +609,7 @@ If you prefer scalable fonts (e.g., because you have a high-resolution
 HiDPI display or prefer LARGE glyphs with a more modern look), Zutty
 works well with freely available scaled terminal fonts such as
 Anonymous Pro, Deja Vu Sans Mono, Free Mono, Hack, Inconsolata,
-Liberation Mono, Source Code Pro, and possibly many more.
+Liberation Mono, and possibly many more (see below for a list).
 
 The rest of this section gives Debian-specific recommendations; use it
 as a source of inspiration if you use a different distribution. The
@@ -643,6 +654,21 @@ glyphs provided by different fonts for the same code point is beyond
 the scope of this document. [[https://en.wikipedia.org/wiki/Han_unification#Examples_of_language-dependent_glyphs][This table]] might be useful to identify
 variants; copy-paste any glyph in a given row into Zutty and see which
 variant the current font gives you!
+
+Finally: a couple of freely downloadable, modern scalable fonts known
+to work well with Zutty (in no particular order):
+- Fira Code
+- Hasklig
+- JetBrains Mono
+- Source Code Pro
+
+These (and possibly many more) are suitable for relatively high font
+sizes (for high resolution displays) as compared to fixed-size bitmap
+fonts (usually designed for 72 dpi). Pro tip: check the Zutty font
+rasterization tests (a part of the automated testing suite) [[https://git.hq.sig7.se/zutty.git/blob/HEAD:/test/fonts.sh][here]] or at
+=test/fonts.sh= in your checked out Zutty source tree. It contains
+human-readable instructions on how to set up most fonts mentioned
+above for use with Zutty.
 
 *** Making fonts discoverable
 
@@ -746,6 +772,8 @@ result will look like this:
 
 : Resources:
 :   altSendsEscape    Encode Alt key as ESC prefix (default: true)
+:   bellIsAudible     Invoke audible bell (XBell) on ^G (default: true)
+:   bellIsUrgent      Signal bell to WM as Urgency Hint (default: false)
 :   modifyOtherKeys   Key modifier encoding level; 0..2 (default: 1)
 :   color0            Palette color 0 (default: #000000)
 :   color1            Palette color 1 (default: #cd0000)
@@ -789,6 +817,40 @@ Notes:
   that will take precedence over this setting and produce a uniform
   encoding for selected (if set to 1) or all (if set to 2) modified
   key combinations.
+
+*** bellIsAudible
+
+The resource =bellIsAudible= is a boolean controlling whether to
+invoke =XBell()=, the standard way to produce an audible bell via the
+X Window System. When set to true (which is also the default), a =^G=
+a.k.a =\a= character will make Zutty sound the bell. Testing this is
+trivial, just emit the bell character:
+
+: printf "\a"
+
+Note: this option exists to make it possible to mute bells coming from
+Zutty only, while having the bell enabled in your X session-wide
+preferences (=xset b on=) in case you would like to hear audible bells
+generated by other programs. Normally, if you want to turn off bells
+globally for all programs, you would use =xset b off= instead. See
+=xset(1)= for details.
+
+*** bellIsUrgent
+
+The resource =bellIsUrgent= is a boolean controlling whether to signal
+the bell towards the WM by raising the [[https://x.org/releases/X11R7.6/doc/xorg-docs/specs/ICCCM/icccm.html#wm_hints_property][UrgencyHint]] flag on the Zutty
+window. The WM will, upon seeing this, somehow bring the user's
+attention to the window that raised the flag. This is typically used
+by applications to signal that some long-running program has finished,
+mail has arrived, more output has become available, etc. To test it,
+manually emit the bell, but only after some delay. While sleeping,
+move the focus elsewhere, as testing indicates that WMs will just
+ignore in-focus windows raising the UrgencyHint:
+
+: sleep 5 && printf "\a"
+
+Note: The last two options are fully orthogonal. It is possible to
+have either one of them enabled, or neither, or both.
 
 *** modifyOtherKeys
 

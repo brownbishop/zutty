@@ -6,7 +6,7 @@
 *A high-end terminal for low-end systems*
 
 Homepage: https://tomscii.sig7.se/zutty \\
-Source: https://github.com/tomszilagyi/zutty
+Source: https://git.hq.sig7.se/zutty.git
 #+END_CENTER
 
 Zutty is a terminal emulator for the X Window System, functionally
@@ -33,6 +33,7 @@ the full text of the license.
 
 Core documentation (bundled with the Zutty sources):
 
+- [[./README.org][README]]: general overview (this document)
 - [[./doc/USAGE.org][User guide]]: guide and reference for all users
 - [[./doc/HACKING.org][Developer guide]]: internals, debugging, testing, contributing
 - [[./doc/KEYS.org][Key mapping sequences]]: reference on keyboard-induced sequences
@@ -40,8 +41,8 @@ Core documentation (bundled with the Zutty sources):
 
 More about Zutty:
 
-- [[https://github.com/tomszilagyi/zutty/wiki/Screenshots][Screenshots]]: Zutty in action
-- [[https://github.com/tomszilagyi/zutty/wiki/FAQ][FAQ]]: What you never thought you'd need to know about Zutty
+- [[https://tomscii.sig7.se/zutty/wiki/Screenshots.html][Screenshots]]: Zutty in action
+- [[https://tomscii.sig7.se/zutty/wiki/FAQ.html][Frequently Asked Questions]]: What you never thought you'd need to know about Zutty
 - [[https://tomscii.sig7.se/2020/11/How-Zutty-works][How Zutty works]]: Rendering a terminal with an OpenGL Compute Shader
 - [[https://tomscii.sig7.se/2020/12/A-totally-biased-comparison-of-Zutty][A totally biased comparison of Zutty]] (to some better-known X terminal emulators)
 - [[https://tomscii.sig7.se/2021/01/Typing-latency-of-Zutty][Measured: Typing latency of Zutty]] (compared to others)
@@ -228,7 +229,7 @@ but some will possibly be implemented in the future.
   the whole breadth and depth of glyph and language support that
   Unicode defines.  Currently not supported:
   - Characters with a code point above =U+FFFF= (that is, outside the
-    Basic Multilingual Pane);
+    Basic Multilingual Plane);
   - Bidirectional (right-to-left) text;
   - Composing characters (things that can only be represented as a
     base glyph plus one or more composing glyphs superimposed, even in
@@ -252,9 +253,7 @@ but some will possibly be implemented in the future.
   exception of highlight tracking mode that is not implemented. Mouse
   highlight tracking is a mode that requires cooperation from the
   client application; it is not clear if any software actively used in
-  2020 needs this feature. Also, all events for mouse buttons above
-  the conventional five (three buttons plus scroll wheel up/down) are
-  discarded.
+  2020 needs this feature.
 
 - Blinking in general (blinking text driven by the SGR attribute 5,
   and blinking cursor mode turned on/off by DEC-private set/reset

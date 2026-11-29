@@ -90,6 +90,9 @@ namespace zutty
       using OscHandlerFn = std::function <void (int, const std::string&)>;
       void setOscHandler (const OscHandlerFn&);
 
+      using BellHandlerFn = std::function <void ()>;
+      void setBellHandler (const BellHandlerFn&);
+
       void resize (uint16_t winPx, uint16_t winPy);
 
       void redraw ();
@@ -164,6 +167,7 @@ namespace zutty
       enum class InputState: uint8_t
       {
          Normal,
+         IgnoreSequence,
          Escape,
          Escape_VT52,
          Esc_SPC,
@@ -189,6 +193,7 @@ namespace zutty
          static const char* enumerators [] =
          {
          "Normal",
+         "IgnoreSequence",
          "Escape",
          "Escape_VT52",
          "Esc_SPC",
@@ -292,6 +297,7 @@ namespace zutty
 
       void csi_ecma48_SL (); // Shift Left
       void csi_ecma48_SR (); // Shift Right
+      void csi_DECSCUSR ();  // Set cursor style
 
       void csi_priDA ();     // Device Attributes (Primary)
       void csi_secDA ();     // Device Attributes (Secondary)
@@ -301,7 +307,8 @@ namespace zutty
       void handle_OSC ();    // Operating System Command
       void csiq_DECSCL ();   // DEC Set Compatibility Level
       void csi_XTWINOPS ();  // Xterm window operations
-      void csi_XTMODKEYS (); // Xterm key modifier options
+      void csi_XTMODKEYS (); // Xterm set/reset key modifier options
+      void csi_XTQMODKEYS ();// Xterm query key modifier options
 
       void dcs_DECRQSS (const std::string&); // DEC Request Status String
 
@@ -319,6 +326,7 @@ namespace zutty
       RefreshHandlerFn onRefresh;
       OscHandlerFn onOsc;
       bool haveOscHandler = false;
+      BellHandlerFn onBell;
 
       // Cell storage, display and input state
 
@@ -335,11 +343,12 @@ namespace zutty
       Color* fg = &attrs.fg;
       Color* bg = &attrs.bg;
       Color palette256 [256];
+      Color rgb_fg;
+      Color rgb_bg;
       int defaultFgPalIx; // if -1, set from opts.fg, else idx into palette256
       int defaultBgPalIx; // if -1, set from opts.bg, else idx into palette256
       int fgPalIx;
       int bgPalIx;
-      bool reverseVideo = false;
       bool hasFocus = false;
 
       unsigned char inputBuf [32 * 1024];
@@ -362,6 +371,8 @@ namespace zutty
       // Terminal state - N.B.: keep resetTerminal () in sync with this!
 
       bool showCursorMode = true;
+      using CursorStyle = CharVdev::Cursor::Style;
+      CursorStyle cursorStyle = CursorStyle::filled_block;
       bool altScreenBufferMode = false;
       bool autoWrapMode = true;
       bool autoNewlineMode = false;

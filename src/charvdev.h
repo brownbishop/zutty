@@ -42,9 +42,11 @@ namespace zutty
          uint8_t italic: 1;
          uint8_t underline: 1;
          uint8_t inverse: 1;
+         uint8_t conceal: 1;
+         uint8_t crossedout: 1;
          uint8_t wrap: 1;
          uint8_t dirty: 1;
-         uint16_t _fill0: 8;
+         uint8_t _fill0: 6;
          Color fg;
          uint8_t _fill1;
          Color bg;
@@ -52,8 +54,9 @@ namespace zutty
 
          Cell ():
             dwidth (0), dwidth_cont (0),
-            bold (0), italic (0), underline (0), inverse (0), wrap (0),
-            dirty (0), fg (opts.fg), bg (opts.bg)
+            bold (0), italic (0), underline (0), inverse (0),
+            conceal (0), crossedout (0), wrap (0), dirty (0),
+            fg (opts.fg), bg (opts.bg)
          {}
 
          using Ptr = std::shared_ptr <Cell>;
@@ -98,7 +101,9 @@ namespace zutty
          {
             hidden = 0,
             filled_block = 1,
-            hollow_block = 2
+            hollow_block = 2,
+            underline = 3,
+            bar = 4,
          };
          Style style = Style::hidden;
       };
@@ -125,8 +130,8 @@ namespace zutty
       GLuint T_atlasMap_dw = 0;
       GLuint T_output = 0;
       GLint A_pos, A_vertexTexCoord;
-      GLint compU_glyphPixels, compU_sizeChars, compU_cursorColor;
-      GLint compU_cursorPos, compU_cursorStyle;
+      GLint compU_glyphSize, compU_sizeChars, compU_ulMetrics;
+      GLint compU_cursorColor, compU_cursorPos, compU_cursorStyle;
       GLint compU_selectRect, compU_selectRectMode, compU_selectDamage;
       GLint compU_deltaFrame, compU_showWraps, compU_hasDoubleWidth;
       GLint drawU_viewPixels;
