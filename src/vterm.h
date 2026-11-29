@@ -17,6 +17,7 @@
 #include "unicode.h"
 #include "utf8.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -184,6 +185,8 @@ namespace zutty
          CSI_Bang,
          CSI_SPC,
          CSI_GT,
+         CSI_Dollar,
+         CSI_priv_Dollar,
          DCS,
          DCS_Esc,
          Sixel,
@@ -212,6 +215,8 @@ namespace zutty
          "CSI_Bang",
          "CSI_SPC",
          "CSI_GT",
+         "CSI_Dollar",
+         "CSI_priv_Dollar",
          "DCS",
          "DCS_Esc",
          "Sixel",
@@ -316,6 +321,9 @@ namespace zutty
       void csiq_DECSCL ();   // DEC Set Compatibility Level
       void csi_XTWINOPS ();  // Xterm window operations
       void csi_XTSMGRAPHICS (); // Xterm set/query graphics attributes
+      void csi_DECRQM (bool priv); // Request mode
+      int queryMode (uint32_t mode, bool priv);
+      void setSyncOutputMode (bool on);
       void csi_XTMODKEYS (); // Xterm set/reset key modifier options
       void csi_XTQMODKEYS ();// Xterm query key modifier options
 
@@ -397,6 +405,9 @@ namespace zutty
       InputState inputState = InputState::Normal;
       constexpr const static size_t maxEscOps = 16;
       uint32_t inputOps [maxEscOps];
+      // for k > 0: was inputOps [k] separated by ':' (a sub-parameter)?
+      bool inputOpsSub [maxEscOps];
+      bool hasSubParams = false;
       size_t nInputOps = 0;
       Utf8Decoder utf8dec;
       std::vector <unsigned char> argBuf;
@@ -421,6 +432,10 @@ namespace zutty
       bool altScrollMode = false;
       bool altSendsEscape = true;
       uint8_t modifyOtherKeys = 1;
+
+      // Synchronized output (mode 2026): hold back screen updates
+      bool syncOutputMode = false;
+      std::chrono::steady_clock::time_point syncOutputStart;
 
       bool horizMarginMode = false;
       uint16_t nColsEff = 0;

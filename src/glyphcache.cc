@@ -13,6 +13,7 @@
 #include "glyphreg.h"
 #include "log.h"
 #include "unicode.h"
+#include "utf8.h"
 
 #include FT_SYNTHESIS_H
 
@@ -505,6 +506,19 @@ namespace zutty
    void
    GlyphCache::renderMissing (Canvas& out)
    {
+      // Use the primary font's own missing-glyph marker, if it has one
+      Font& regular = fontpk->getRegular ();
+      if (out.width == px && regular.hasGlyph (Missing_Glyph_Marker))
+      {
+         int bl = regular.getBaseline ();
+         if (bl <= 0)
+            bl = regular.getAscent ();
+         int adv = 0;
+         renderGlyphs (&regular, std::u32string (1, Missing_Glyph_Marker),
+                       0, out, 0, bl, adv);
+         return;
+      }
+
       // Hollow box, as a hint of a code point with no glyph in any font
       const int w = out.width;
       const int h = out.height;

@@ -67,6 +67,12 @@ namespace zutty
    constexpr const uint32_t Variation_Selector_15 = 0xfe0e; // text style
    constexpr const uint32_t Variation_Selector_16 = 0xfe0f; // emoji style
 
+   // Unicode noncharacters (permanently reserved for internal use)
+   inline bool isNonCharacter (uint32_t cp)
+   {
+      return (cp >= 0xfdd0 && cp <= 0xfdef) || (cp & 0xfffe) == 0xfffe;
+   }
+
    inline bool isRegionalIndicator (uint32_t cp)
    {
       return cp >= 0x1f1e6 && cp <= 0x1f1ff;

@@ -1001,7 +1001,10 @@ namespace zutty
       break;                                                          \
    case ';':                                                          \
       if (nInputOps < maxEscOps)                                      \
+      {                                                               \
+         inputOpsSub [nInputOps] = false;                             \
          inputOps [nInputOps ++] = 0;                                 \
+      }                                                               \
       else                                                            \
       {                                                               \
          logE << "inputOps full, increase maxEscOps (currently: "     \
@@ -1245,6 +1248,12 @@ namespace zutty
                esc_DCS (ch);
             break;
          case InputState::CSI:
+            if (hasSubParams && ch >= 0x40 && ch <= 0x7e && ch != 'm')
+            {
+               // sub-parameters are only supported for SGR
+               setState (InputState::Normal);
+               break;
+            }
             switch (ch)
             {
             COLLECT_NUMERIC_PARAMS;
@@ -1306,8 +1315,19 @@ namespace zutty
             case '\r': inp_CR (); setState (InputState::CSI); break;
             case '\f': // fall through
             case '\v': esc_IND (); setState (InputState::CSI); break;
+            case ':': // sub-parameter separator (e.g., SGR 38:2::r:g:b)
+               if (nInputOps < maxEscOps)
+               {
+                  inputOpsSub [nInputOps] = true;
+                  inputOps [nInputOps ++] = 0;
+                  hasSubParams = true;
+               }
+               else
+                  setState (InputState::IgnoreSequence);
+               break;
+            case '$': setState (InputState::CSI_Dollar); break;
             // N.B. '>' and '?' above, so no IGNORE_SEQUENCE_ON_BAD_PARAMS:
-            case ':': case '<': case '=':
+            case '<': case '=':
                setState (InputState::IgnoreSequence);
                break;
             default: unhandledInput (ch); break;
@@ -1367,9 +1387,17 @@ namespace zutty
             case 'l': csi_privRM (); break;
             case 'm': csi_XTQMODKEYS (); break;
             case 'S': csi_XTSMGRAPHICS (); break;
+            case '$': setState (InputState::CSI_priv_Dollar); break;
             IGNORE_SEQUENCE_ON_BAD_PARAMS;
             default: unhandledInput (ch); break;
             }
+            break;
+         case InputState::CSI_Dollar:
+         case InputState::CSI_priv_Dollar:
+            if (ch == 'p')
+               csi_DECRQM (inputState == InputState::CSI_priv_Dollar);
+            else if (ch == '\e' || (ch >= 0x40 && ch <= 0x7e))
+               setState (InputState::Normal); // unsupported; ignore
             break;
          case InputState::DCS:
             switch (ch)
