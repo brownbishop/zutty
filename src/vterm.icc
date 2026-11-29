@@ -381,7 +381,7 @@ namespace zutty
          // and first window size configuration happening in parallel:
          // the signal could get delivered before the shell is ready
          // for it, and thus get lost.
-         pty_resize (ptyFd, nCols, nRows);
+         pty_resize (ptyFd, nCols, nRows, nCols * glyphPx, nRows * glyphPy);
          first = false;
       }
 
@@ -1559,6 +1559,8 @@ namespace zutty
          case 1048: esc_DECSC (); break;
          case 1049: esc_DECSC (); switchScreenBufferMode (true); break;
          case 2004: bracketedPasteMode = true; break;
+         case 80: sixelDisplayMode = true; break;
+         case 8452: sixelScrollsRight = true; break;
          default:
             logU << "set priv mode " << arg << std::endl;
             break;
@@ -1605,6 +1607,8 @@ namespace zutty
          case 1048: esc_DECRC (); break;
          case 1049: switchScreenBufferMode (false); esc_DECRC (); break;
          case 2004: bracketedPasteMode = false; break;
+         case 80: sixelDisplayMode = false; break;
+         case 8452: sixelScrollsRight = false; break;
          default:
             logU << "reset priv mode " << arg << std::endl;
             break;
@@ -1764,18 +1768,20 @@ namespace zutty
 
    /* 64 - VT420 family
     *  1 - 132 columns
+    *  4 - sixel graphics
     *  9 - National Replacement Character-sets
     * 15 - DEC technical set
     * 21 - horizontal scrolling
     * 22 - color
     */
    #define DEVICE_ID "64;1;9;15;21;22c"
+   #define DEVICE_ATTRS "64;1;4;9;15;21;22c" // with sixel
 
    inline void
    Vterm::csi_priDA ()
    {
       TRACE_FUN;
-      writePty ("\e[?" DEVICE_ID);
+      writePty ("\e[?" DEVICE_ATTRS);
       setState (InputState::Normal);
    }
 
@@ -1881,6 +1887,110 @@ namespace zutty
       {
          writePty ("\eP0$r\e\\");
       }
+   }
+
+   inline void
+   Vterm::startSixel ()
+   {
+      TRACE_FUN;
+      int p [3] = {0, 0, 0};
+      int k = 0;
+      for (unsigned char c: argBuf)
+      {
+         if (c == ';')
+         {
+            if (++k >= 3)
+               break;
+         }
+         else if (p [k] < 1000)
+            p [k] = 10 * p [k] + (c - '0');
+      }
+      sixel.begin (p [0], p [1]);
+      setState (InputState::Sixel);
+   }
+
+   inline void
+   Vterm::finishSixel ()
+   {
+      TRACE_FUN;
+      Image::Ptr image = sixel.finish (glyphPx, glyphPy);
+      if (image)
+         placeImage (image);
+      setState (InputState::Normal);
+   }
+
+   inline void
+   Vterm::placeImage (const Image::Ptr& image)
+   {
+      auto& reg = GlyphRegistry::instance ();
+      const int cols = (image->width + glyphPx - 1) / glyphPx;
+      const int rows = (image->height + glyphPy - 1) / glyphPy;
+
+      CharVdev::Cell tmpl = attrs;
+      tmpl.setId (' ');
+      tmpl.dwidth = 0;
+      tmpl.dwidth_cont = 0;
+      tmpl.bold = 0;
+      tmpl.italic = 0;
+      tmpl.underline = 0;
+      tmpl.inverse = 0;
+      tmpl.conceal = 0;
+      tmpl.crossedout = 0;
+      tmpl.wrap = 0;
+
+      auto putTile = [&] (uint16_t y, uint16_t x, int c, int r)
+      {
+         auto& cell = cf->getCell (y, x);
+         cell = tmpl;
+         cell.setId (reg.addTile (image, c, r));
+      };
+
+      prevGlyph.valid = false;
+
+      if (sixelDisplayMode)
+      {
+         // Display mode: image at the top-left corner, no scrolling,
+         // cursor does not move.
+         for (int r = 0; r < rows && r < nRows; ++r)
+            for (int c = 0; c < cols && c < nCols; ++c)
+               putTile (r, c, c, r);
+      }
+      else
+      {
+         // Scrolling mode: image at the cursor, scrolling as needed;
+         // the cursor ends up below (or to the right of) the image.
+         const uint16_t startX = posX;
+         for (int r = 0; r < rows; ++r)
+         {
+            if (r > 0)
+               esc_IND ();
+            for (int c = 0; c < cols && startX + c < nColsEff; ++c)
+               putTile (posY, startX + c, c, r);
+         }
+
+         if (sixelScrollsRight)
+            posX = std::min (startX + cols, nColsEff - 1);
+         else
+         {
+            esc_IND ();
+            posX = startX;
+         }
+         lastCol = false;
+      }
+
+      if (reg.tileCount () > tileGcThreshold)
+         collectImageGarbage ();
+   }
+
+   inline void
+   Vterm::collectImageGarbage ()
+   {
+      std::unordered_set <uint32_t> live;
+      frame_pri.collectGlyphIds (live);
+      if (frame_alt)
+         frame_alt.collectGlyphIds (live);
+      GlyphRegistry::instance ().releaseTilesExcept (live);
+      tileGcThreshold = std::max <std::size_t> (16384, 2 * live.size ());
    }
 
    inline void
@@ -1998,7 +2108,52 @@ namespace zutty
    Vterm::csi_XTWINOPS ()
    {
       TRACE_FUN;
-      // ignore
+      std::ostringstream oss;
+      switch (inputOps [0])
+      {
+      case 14: // report text area size in pixels
+         oss << "\e[4;" << nRows * glyphPy << ";" << nCols * glyphPx << "t";
+         break;
+      case 16: // report character cell size in pixels
+         oss << "\e[6;" << glyphPy << ";" << glyphPx << "t";
+         break;
+      case 18: // report text area size in characters
+         oss << "\e[8;" << nRows << ";" << nCols << "t";
+         break;
+      default: // ignore window manipulation & title stack operations
+         break;
+      }
+      if (oss.tellp () > 0)
+         writePty (oss.str ().c_str ());
+      setState (InputState::Normal);
+   }
+
+   inline void
+   Vterm::csi_XTSMGRAPHICS ()
+   {
+      TRACE_FUN;
+      const uint32_t item = inputOps [0];
+      const uint32_t action = nInputOps > 1 ? inputOps [1] : 0;
+      std::ostringstream oss;
+      oss << "\e[?" << item << ";";
+      if (action < 1 || action > 4)
+         oss << "2;0S"; // error in action
+      else if (item == 1) // number of sixel colour registers
+         oss << "0;" << SixelDecoder::Max_Color_Registers << "S";
+      else if (item == 2) // sixel graphics geometry
+      {
+         uint32_t w = SixelDecoder::Max_Width;
+         uint32_t h = SixelDecoder::Max_Height;
+         if (action != 4)
+         {
+            w = std::min (w, (uint32_t)nCols * glyphPx);
+            h = std::min (h, (uint32_t)nRows * glyphPy);
+         }
+         oss << "0;" << w << ";" << h << "S";
+      }
+      else
+         oss << "1;0S"; // error in item (e.g. ReGIS: not supported)
+      writePty (oss.str ().c_str ());
       setState (InputState::Normal);
    }
 

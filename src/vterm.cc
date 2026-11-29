@@ -13,6 +13,7 @@
 #include "pty.h"
 #include "vterm.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace
@@ -683,7 +684,7 @@ namespace zutty
       normalizeCursorPos ();
       showCursor ();
 
-      pty_resize (ptyFd, nCols, nRows);
+      pty_resize (ptyFd, nCols, nRows, nCols * glyphPx, nRows * glyphPy);
    }
 
    std::string
@@ -1365,6 +1366,7 @@ namespace zutty
             case 'h': csi_privSM (); break;
             case 'l': csi_privRM (); break;
             case 'm': csi_XTQMODKEYS (); break;
+            case 'S': csi_XTSMGRAPHICS (); break;
             IGNORE_SEQUENCE_ON_BAD_PARAMS;
             default: unhandledInput (ch); break;
             }
@@ -1373,6 +1375,16 @@ namespace zutty
             switch (ch)
             {
             case '\e': setState (InputState::DCS_Esc); break;
+            case 'q':
+               if (argBuf.end () == std::find_if (
+                      argBuf.begin (), argBuf.end (),
+                      [] (unsigned char c)
+                      { return !((c >= '0' && c <= '9') || c == ';'); }))
+               {
+                  startSixel ();
+                  break;
+               }
+               // fall through
             default:
                if (argBuf.size () < 4095)
                   argBuf.push_back (ch);
@@ -1393,6 +1405,24 @@ namespace zutty
                argBuf.push_back (ch);
                setState (InputState::DCS);
                break;
+            }
+            break;
+         case InputState::Sixel:
+            if (ch == '\e')
+               setState (InputState::Sixel_Esc);
+            else
+               sixel.feed (ch);
+            break;
+         case InputState::Sixel_Esc:
+            finishSixel (); // on ST or anything else that aborts the DCS
+            if (ch != '\\')
+            {
+               // start of another escape sequence: process it
+               setState (InputState::Escape);
+               inputOps [0] = 0;
+               nInputOps = 1;
+               --readPos;
+               continue;
             }
             break;
          case InputState::OSC:

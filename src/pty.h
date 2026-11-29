@@ -18,6 +18,8 @@ namespace zutty
 {
    pid_t pty_fork (int& o_ptyFd, int cols, int rows);
 
-   void pty_resize (int ptyFd, int cols, int rows);
+   // xpixel, ypixel: size of the text area in pixels (0 if unknown)
+   void pty_resize (int ptyFd, int cols, int rows,
+                    int xpixel = 0, int ypixel = 0);
 
 } // namespace zutty

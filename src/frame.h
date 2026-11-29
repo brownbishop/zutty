@@ -14,6 +14,8 @@
 #include "charvdev.h"
 #include "utf8.h"
 
+#include <unordered_set>
+
 namespace zutty
 {
    class Frame
@@ -79,6 +81,9 @@ namespace zutty
       const Rect& getSelection () const { return selection; };
       Rect getSnappedSelection () const;
       bool getSelectedUtf8 (std::string& utf8_selection) const;
+
+      // Insert all registry glyph ids referenced by cells (incl. history)
+      void collectGlyphIds (std::unordered_set <uint32_t>& ids) const;
 
       constexpr const static size_t cellSize = sizeof (CharVdev::Cell);
 

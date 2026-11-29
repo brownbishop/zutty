@@ -32,7 +32,7 @@ namespace zutty
 
       // Use a wide texture so that rows (and thus reallocations) are few,
       // and cap its size to limit (CPU and GPU) memory use.
-      const int maxSide = std::min (maxTextureSize, 4096);
+      const int maxSide = std::min (maxTextureSize, 2048);
       slotsPerRow = std::max (2, maxSide / px);
       maxRows = std::max (2, std::min (maxTextureSize, 2048) / py);
       rowsAlloc = std::min (maxRows, std::max (4u, 1024 / slotsPerRow));

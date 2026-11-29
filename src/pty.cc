@@ -148,11 +148,13 @@ namespace zutty
       return pid;
    }
 
-   void pty_resize (int ptyFd, int cols, int rows)
+   void pty_resize (int ptyFd, int cols, int rows, int xpixel, int ypixel)
    {
       struct winsize wsize {};
       wsize.ws_col = cols;
       wsize.ws_row = rows;
+      wsize.ws_xpixel = xpixel;
+      wsize.ws_ypixel = ypixel;
       if (ioctl (ptyFd, TIOCSWINSZ, &wsize) < 0)
          SYS_ERROR("TIOCSWINSZ on pty");
    }

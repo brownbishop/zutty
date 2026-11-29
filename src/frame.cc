@@ -279,6 +279,21 @@ namespace zutty
       return true;
    }
 
+   void
+   Frame::collectGlyphIds (std::unordered_set <uint32_t>& ids) const
+   {
+      if (!cells)
+         return;
+      const CharVdev::Cell* c = cells.get ();
+      const std::size_t n = (std::size_t)nCols * (nRows + saveLines);
+      for (std::size_t k = 0; k < n; ++k)
+      {
+         uint32_t id = c [k].getId ();
+         if (id >= GlyphRegistry::First_Id)
+            ids.insert (id);
+      }
+   }
+
    // private functions
 
    inline void

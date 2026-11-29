@@ -13,6 +13,7 @@
 
 #include "frame.h"
 #include "glyphreg.h"
+#include "sixel.h"
 #include "unicode.h"
 #include "utf8.h"
 
@@ -185,6 +186,8 @@ namespace zutty
          CSI_GT,
          DCS,
          DCS_Esc,
+         Sixel,
+         Sixel_Esc,
          OSC,
          OSC_Esc,
          VT52_CUP_Arg1,
@@ -211,6 +214,8 @@ namespace zutty
          "CSI_GT",
          "DCS",
          "DCS_Esc",
+         "Sixel",
+         "Sixel_Esc",
          "OSC",
          "OSC_Esc",
          "VT52_CUP_Arg1",
@@ -310,10 +315,15 @@ namespace zutty
       void handle_OSC ();    // Operating System Command
       void csiq_DECSCL ();   // DEC Set Compatibility Level
       void csi_XTWINOPS ();  // Xterm window operations
+      void csi_XTSMGRAPHICS (); // Xterm set/query graphics attributes
       void csi_XTMODKEYS (); // Xterm set/reset key modifier options
       void csi_XTQMODKEYS ();// Xterm query key modifier options
 
       void dcs_DECRQSS (const std::string&); // DEC Request Status String
+      void startSixel ();
+      void finishSixel ();
+      void placeImage (const Image::Ptr& image);
+      void collectImageGarbage ();
 
       void osc_PaletteQuery (int, const std::string&);
       void osc_DynamicColorQuery (int, const std::string&);
@@ -359,6 +369,12 @@ namespace zutty
          int width = 1;
       };
       PrevGlyph prevGlyph;
+
+      // Sixel graphics
+      SixelDecoder sixel;
+      bool sixelDisplayMode = false;  // DECSDM: images at top-left, no scroll
+      bool sixelScrollsRight = false; // cursor to the right of image after
+      std::size_t tileGcThreshold = 16384;
 
       CharVdev::Cell attrs;   // prototype cell with current attributes
       Color* fg = &attrs.fg;
