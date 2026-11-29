@@ -35,8 +35,10 @@ namespace zutty
       void resetMargins (uint16_t& marginTop_, uint16_t& marginBottom_);
 
       void fillCells (uint16_t ch, const CharVdev::Cell& attrs);
-      void fullCopyCells (CharVdev::Cell * const dest);
-      void deltaCopyCells (CharVdev::Cell * const dest);
+      void fullCopyCells (CharVdev::Cell * const dest,
+                          CharVdev::CellTranslator& tr);
+      void deltaCopyCells (CharVdev::Cell * const dest,
+                           CharVdev::CellTranslator& tr);
 
       operator bool () const { return cells != nullptr; }
       void freeCells () { cells = nullptr; }
@@ -125,7 +127,8 @@ namespace zutty
       void copyCells (uint32_t dstIx, uint32_t srcIx, uint32_t count);
       void moveCells (uint32_t dstIx, uint32_t srcIx, uint32_t count);
 
-      void damageDeltaCopy (CharVdev::Cell* dst, uint32_t start, uint32_t count);
+      void damageDeltaCopy (CharVdev::Cell* dst, uint32_t start, uint32_t count,
+                            CharVdev::CellTranslator& tr);
       void copyAllCells (CharVdev::Cell * const dest);
       void unwrapCellStorage ();
 

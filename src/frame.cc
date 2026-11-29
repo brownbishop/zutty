@@ -10,6 +10,7 @@
  */
 
 #include "frame.h"
+#include "glyphreg.h"
 #include "log.h"
 
 namespace zutty
@@ -114,23 +115,31 @@ namespace zutty
    }
 
    void
-   Frame::fullCopyCells (CharVdev::Cell * const dst)
+   Frame::fullCopyCells (CharVdev::Cell * const dst,
+                         CharVdev::CellTranslator& tr)
    {
       CharVdev::Cell* p = dst;
       for (int pY = 0; pY < nRows; ++pY)
       {
-         memcpy (p, getViewRowPtr (pY), nCols * cellSize);
+         const CharVdev::Cell* src = getViewRowPtr (pY);
+         for (int x = 0; x < nCols; ++x)
+         {
+            CharVdev::Cell c = src [x];
+            tr.translate (c);
+            p [x] = c;
+         }
          p += nCols;
       }
    }
 
    void
-   Frame::deltaCopyCells (CharVdev::Cell * const dst)
+   Frame::deltaCopyCells (CharVdev::Cell * const dst,
+                          CharVdev::CellTranslator& tr)
    {
       CharVdev::Cell* p = dst;
       for (int pY = -viewOffset; pY < nRows - viewOffset; ++pY)
       {
-         damageDeltaCopy (p, nCols * getPhysicalRow (pY), nCols);
+         damageDeltaCopy (p, nCols * getPhysicalRow (pY), nCols, tr);
          p += nCols;
       }
    }
@@ -153,15 +162,15 @@ namespace zutty
       case SelectSnapTo::Word:
       {
          const auto* cp = getViewRowPtr (ret.tl.y);
-         while (ret.tl.x < nCols && cp [ret.tl.x].uc_pt == ' ')
+         while (ret.tl.x < nCols && cp [ret.tl.x].getId () == ' ')
             ++ret.tl.x;
-         while (ret.tl.x > 0 && cp [ret.tl.x - 1].uc_pt != ' ')
+         while (ret.tl.x > 0 && cp [ret.tl.x - 1].getId () != ' ')
             --ret.tl.x;
 
          cp = getViewRowPtr (ret.br.y);
-         while (ret.br.x > 0 && cp [ret.br.x].uc_pt == ' ')
+         while (ret.br.x > 0 && cp [ret.br.x].getId () == ' ')
             --ret.br.x;
-         while (ret.br.x < nCols && cp [ret.br.x].uc_pt != ' ')
+         while (ret.br.x < nCols && cp [ret.br.x].getId () != ' ')
             ++ret.br.x;
       }
          break;
@@ -183,8 +192,9 @@ namespace zutty
       if (sel.empty ())
          return false;
 
-      using utf16str = std::vector <uint16_t>;
+      using utf16str = std::u32string;
       std::vector <utf16str> lines;
+      const auto& reg = GlyphRegistry::instance ();
       bool wrap = false;
 
       // save lines from the selected range of the frame cell buffer
@@ -199,7 +209,15 @@ namespace zutty
             {
                const auto& cell = cp [x];
                if (!cell.dwidth_cont)
-                  line.push_back (cell.uc_pt);
+               {
+                  uint32_t id = cell.getId ();
+                  if (id < GlyphRegistry::First_Id)
+                     line.push_back (id);
+                  else if (reg.isTile (id))
+                     line.push_back (' ');
+                  else
+                     line += reg.codePoints (id);
+               }
                if (cell.wrap)
                {
                   wrap = true;
@@ -239,7 +257,7 @@ namespace zutty
       auto sinkFn = [&] (char ch) { utf8_out.push_back (ch); };
       for (const auto& u16s: lines)
       {
-         for (uint16_t cp: u16s)
+         for (uint32_t cp: u16s)
             Utf8Encoder::pushUnicode (cp, sinkFn);
          utf8_out.push_back ('\n');
       }
@@ -264,7 +282,8 @@ namespace zutty
    // private functions
 
    inline void
-   Frame::damageDeltaCopy (CharVdev::Cell* dst, uint32_t start, uint32_t count)
+   Frame::damageDeltaCopy (CharVdev::Cell* dst, uint32_t start, uint32_t count,
+                           CharVdev::CellTranslator& tr)
    {
       uint32_t end = start + count;
 
@@ -286,9 +305,11 @@ namespace zutty
 
       for (size_t i = 0, j = start; j < end; ++i, ++j)
       {
-         if (dst [i] != src [j])
+         CharVdev::Cell c = src [j];
+         tr.translate (c);
+         if (dst [i] != c)
          {
-            dst [i] = src [j];
+            dst [i] = c;
             dst [i].dirty = 1;
          }
       }

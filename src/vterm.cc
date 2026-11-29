@@ -1034,6 +1034,7 @@ namespace zutty
             case '\x00': // ignore NUL
                break;
             case '\e':
+               prevGlyph.valid = false;
                setState (compatLevel == CompatibilityLevel::VT52
                          ? InputState::Escape_VT52
                          : InputState::Escape);
@@ -1041,12 +1042,12 @@ namespace zutty
                nInputOps = 1;
                lastEscBegin = readPos;
                break;
-            case '\r': traceNormalInput (); inp_CR (); break;
+            case '\r': traceNormalInput (); prevGlyph.valid = false; inp_CR (); break;
             case '\f': // fall through, treat as LineFeed ('\n')
             case '\v': // fall through, treat as LineFeed ('\n')
-            case '\n': traceNormalInput (); esc_IND (); break;
-            case '\t': traceNormalInput (); inp_HT (); break;
-            case '\b': traceNormalInput (); csi_CUB (); break;
+            case '\n': traceNormalInput (); prevGlyph.valid = false; esc_IND (); break;
+            case '\t': traceNormalInput (); prevGlyph.valid = false; inp_HT (); break;
+            case '\b': traceNormalInput (); prevGlyph.valid = false; csi_CUB (); break;
             case '\a': traceNormalInput (); onBell (); break;
             case '\x0e': traceNormalInput (); charsetState.gl = 1; break;
             case '\x0f': traceNormalInput (); charsetState.gl = 0; break;

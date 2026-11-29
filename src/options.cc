@@ -308,6 +308,8 @@ namespace zutty
          getBorder (border);
          getSaveLines (saveLines);
          dwfontname = get ("dwfont");
+         emojifont = get ("emojifont");
+         fontFallback = getBool ("fontFallback");
          fontname = get ("font");
          fontpath = get ("fontpath");
          getFontsize (fontsize);

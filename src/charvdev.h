@@ -23,6 +23,8 @@
 
 namespace zutty
 {
+   class GlyphCache;
+
    class CharVdev
    {
    public:
@@ -35,7 +37,7 @@ namespace zutty
 
       struct Cell
       {
-         uint16_t uc_pt = ' ';
+         uint16_t uc_pt = ' '; // low 16 bits of glyph id (see glyphreg.h)
          uint8_t dwidth: 1;
          uint8_t dwidth_cont: 1;
          uint8_t bold: 1;
@@ -46,9 +48,10 @@ namespace zutty
          uint8_t crossedout: 1;
          uint8_t wrap: 1;
          uint8_t dirty: 1;
-         uint8_t _fill0: 6;
+         uint8_t color_glyph: 1; // GPU only: glyph has its own colours
+         uint8_t _fill0: 5;
          Color fg;
-         uint8_t _fill1;
+         uint8_t uc_hi = 0; // high 8 bits of glyph id
          Color bg;
          uint8_t _fill2;
 
@@ -56,8 +59,23 @@ namespace zutty
             dwidth (0), dwidth_cont (0),
             bold (0), italic (0), underline (0), inverse (0),
             conceal (0), crossedout (0), wrap (0), dirty (0),
-            fg (opts.fg), bg (opts.bg)
+            color_glyph (0), _fill0 (0),
+            fg (opts.fg), bg (opts.bg), _fill2 (0)
          {}
+
+         /* The glyph id of this cell: either a Unicode code point,
+          * or a reference to a GlyphRegistry entry (cluster or image tile).
+          */
+         uint32_t getId () const
+         {
+            return uc_pt | ((uint32_t)uc_hi << 16);
+         }
+
+         void setId (uint32_t id)
+         {
+            uc_pt = id & 0xffff;
+            uc_hi = (id >> 16) & 0xff;
+         }
 
          using Ptr = std::shared_ptr <Cell>;
 
@@ -78,6 +96,20 @@ namespace zutty
          return std::shared_ptr <Cell> (new Cell [nRows * nCols],
                                         std::default_delete <Cell []> ());
       }
+
+      /* Translates cells from terminal content (glyph ids) to
+       * GPU representation (glyph atlas slots).
+       */
+      struct CellTranslator
+      {
+         virtual ~CellTranslator () = default;
+         virtual void translate (Cell& cell) = 0;
+      };
+
+      CellTranslator& getTranslator ();
+
+      // True if all previously translated cells have become invalid
+      bool checkTranslatorReset ();
 
       struct Mapping
       {
@@ -119,21 +151,17 @@ namespace zutty
       uint16_t nRows;
       uint16_t pxWidth;
       uint16_t pxHeight;
-      bool hasDoubleWidth = false;
+      std::unique_ptr <GlyphCache> glyphCache;
 
       // GL ids of programs, buffers, textures, attributes and uniforms:
       GLuint P_compute, P_draw;
       GLuint B_text = 0;
-      GLuint T_atlas = 0;
-      GLuint T_atlasMap = 0;
-      GLuint T_atlas_dw = 0;
-      GLuint T_atlasMap_dw = 0;
       GLuint T_output = 0;
       GLint A_pos, A_vertexTexCoord;
       GLint compU_glyphSize, compU_sizeChars, compU_ulMetrics;
       GLint compU_cursorColor, compU_cursorPos, compU_cursorStyle;
       GLint compU_selectRect, compU_selectRectMode, compU_selectDamage;
-      GLint compU_deltaFrame, compU_showWraps, compU_hasDoubleWidth;
+      GLint compU_deltaFrame, compU_showWraps, compU_atlasSlotsPerRow;
       GLint drawU_viewPixels;
 
       Cell * cells = nullptr; // valid pointer if mapped, else nullptr

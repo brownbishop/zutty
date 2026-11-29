@@ -11,6 +11,9 @@
 
 #include "fontpack.h"
 #include "log.h"
+#include "options.h"
+
+#include <fontconfig/fontconfig.h>
 
 #include <ftw.h>
 //#include <stdio.h> // DEBUG
@@ -174,6 +177,94 @@ namespace
       return 0;
    }
 
+   /* Locate a font via fontconfig, for the case when the requested font
+    * is not found under the font path. Fills in sstate with the files of
+    * the regular, bold, italic and bold italic variants.
+    */
+   std::string
+   fontconfigMatch (const std::string& name, int weight, int slant)
+   {
+      std::string ret;
+      FcPattern* pat = FcNameParse ((const FcChar8*) name.c_str ());
+      if (!pat)
+         return ret;
+      FcPatternAddInteger (pat, FC_WEIGHT, weight);
+      FcPatternAddInteger (pat, FC_SLANT, slant);
+      FcConfigSubstitute (nullptr, pat, FcMatchPattern);
+      FcDefaultSubstitute (pat);
+      FcResult res;
+      FcPattern* match = FcFontMatch (nullptr, pat, &res);
+      FcPatternDestroy (pat);
+      if (!match)
+         return ret;
+
+      FcChar8* file = nullptr;
+      int spacing = FC_PROPORTIONAL;
+      int gotWeight = -1;
+      int gotSlant = -1;
+      FcPatternGetInteger (match, FC_SPACING, 0, &spacing);
+      FcPatternGetInteger (match, FC_WEIGHT, 0, &gotWeight);
+      FcPatternGetInteger (match, FC_SLANT, 0, &gotSlant);
+      if (FcPatternGetString (match, FC_FILE, 0, &file) == FcResultMatch &&
+          (weight == FC_WEIGHT_REGULAR || gotWeight == weight) &&
+          (slant == FC_SLANT_ROMAN || gotSlant != FC_SLANT_ROMAN))
+         ret = (const char*) file;
+      FcPatternDestroy (match);
+      return ret;
+   }
+
+   void
+   fontconfigLookup (const std::string& fontname)
+   {
+      if (!FcInit ())
+         return;
+
+      std::string name = fontname;
+      std::string regular = fontconfigMatch (name, FC_WEIGHT_REGULAR,
+                                             FC_SLANT_ROMAN);
+      // Only accept the match if it is a monospace font; else use the
+      // system's default monospace font.
+      {
+         FcPattern* pat = FcNameParse ((const FcChar8*) name.c_str ());
+         FcPatternAddInteger (pat, FC_SPACING, FC_MONO);
+         FcConfigSubstitute (nullptr, pat, FcMatchPattern);
+         FcDefaultSubstitute (pat);
+         FcResult res;
+         FcPattern* match = FcFontMatch (nullptr, pat, &res);
+         FcPatternDestroy (pat);
+         int spacing = FC_PROPORTIONAL;
+         FcChar8* family = nullptr;
+         if (match)
+         {
+            FcPatternGetInteger (match, FC_SPACING, 0, &spacing);
+            FcPatternGetString (match, FC_FAMILY, 0, &family);
+            if (spacing < FC_MONO)
+               name = "monospace";
+            else if (family)
+               name = (const char*) family;
+            FcPatternDestroy (match);
+         }
+      }
+
+      regular = fontconfigMatch (name, FC_WEIGHT_REGULAR, FC_SLANT_ROMAN);
+      if (regular.empty ())
+         return;
+
+      logW << "Font '" << fontname << "' not found under font path; "
+           << "using '" << name << "' via fontconfig: " << regular
+           << std::endl;
+
+      sstate.regular = regular;
+      sstate.bold = fontconfigMatch (name, FC_WEIGHT_BOLD, FC_SLANT_ROMAN);
+      sstate.italic = fontconfigMatch (name, FC_WEIGHT_REGULAR,
+                                       FC_SLANT_ITALIC);
+      sstate.boldItalic = fontconfigMatch (name, FC_WEIGHT_BOLD,
+                                           FC_SLANT_ITALIC);
+      for (auto* v: {&sstate.bold, &sstate.italic, &sstate.boldItalic})
+         if (*v == regular)
+            v->clear ();
+   }
+
 } // namespace
 
 namespace zutty
@@ -213,6 +304,9 @@ namespace zutty
 
       } while (!sstate.regular.size () && nextpos != std::string::npos);
 
+      if (! sstate.regular.size () && opts.fontFallback)
+         fontconfigLookup (fontname);
+
       if (! sstate.regular.size ())
       {
          logE << "No Regular variant of the requested font '" << fontname
@@ -224,53 +318,22 @@ namespace zutty
       fontRegular = std::make_unique <Font> (sstate.regular);
       px = fontRegular->getPx ();
       py = fontRegular->getPy ();
+      baseline = fontRegular->getBaseline ();
 
-      try
-      {
-         if (sstate.bold.size ())
-            fontBold = std::make_unique <Font> (
-               sstate.bold, * fontRegular.get (), Font::Overlay);
-      }
-      catch (const std::runtime_error& e)
-      {
-         fontBold = nullptr;
-         logW << "Failed to load bold variant: " << e.what () << std::endl;
-      }
-
-      try
-      {
-         if (sstate.italic.size ())
-            fontItalic = std::make_unique <Font> (
-               sstate.italic, * fontRegular.get (), Font::Overlay);
-      }
-      catch (const std::runtime_error& e)
-      {
-         fontItalic = nullptr;
-         logW << "Failed to load italic variant: " << e.what () << std::endl;
-      }
-
-      try
-      {
-         if (sstate.boldItalic.size ())
-            fontBoldItalic = std::make_unique <Font> (
-               sstate.boldItalic, * fontRegular.get (), Font::Overlay);
-      }
-      catch (const std::runtime_error& e)
-      {
-         fontBoldItalic = nullptr;
-         logW << "Failed to load boldItalic variant: " << e.what () << std::endl;
-      }
+      fontBold = loadVariant (sstate.bold, "bold");
+      fontItalic = loadVariant (sstate.italic, "italic");
+      fontBoldItalic = loadVariant (sstate.boldItalic, "boldItalic");
 
       // Initialize the underline metrics
 
-      ulMetrics [0] = getRegular().getUlTop ();
-      ulMetrics [1] = getRegular().getUlThick ();
-      ulMetrics [2] = getBold().getUlTop ();
-      ulMetrics [3] = getBold().getUlThick ();
-      ulMetrics [4] = getItalic().getUlTop ();
-      ulMetrics [5] = getItalic().getUlThick ();
-      ulMetrics [6] = getBoldItalic().getUlTop ();
-      ulMetrics [7] = getBoldItalic().getUlThick ();
+      for (int k = 0; k < 4; ++k)
+      {
+         const Font* f = getStyle (k);
+         if (!f)
+            f = fontRegular.get ();
+         ulMetrics [2 * k] = f->getUlTop ();
+         ulMetrics [2 * k + 1] = f->getUlThick ();
+      }
 
       // Look for & initialize the double-width font
 
@@ -309,11 +372,10 @@ namespace zutty
       try
       {
          if (sstate.regular.size ())
-            fontDoubleWidth = std::make_unique <Font> (
-               sstate.regular, * fontRegular.get (), Font::DoubleWidth);
+            fontDoubleWidth = std::make_unique <Font> (sstate.regular);
          else if (dwfontname != "")
          {
-            logW << "Failed to locate requested double-width font: "
+            logI << "Failed to locate requested double-width font: "
                  << dwfontname << std::endl;
          }
       }
@@ -321,6 +383,170 @@ namespace zutty
       {
          fontDoubleWidth = nullptr;
          logW << "Failed to load double-width font: " << e.what () << std::endl;
+      }
+   }
+
+
+   Fontpack::~Fontpack ()
+   {
+      if (fcFallbackSet)
+         FcFontSetDestroy (static_cast <FcFontSet*> (fcFallbackSet));
+   }
+
+   Font*
+   Fontpack::getStyle (int style) const
+   {
+      switch (style)
+      {
+      case 0: return fontRegular.get ();
+      case 1: return fontBold.get ();
+      case 2: return fontItalic.get ();
+      case 3: return fontBoldItalic.get ();
+      default: return nullptr;
+      }
+   }
+
+   Font*
+   Fontpack::getEmoji ()
+   {
+      if (emojiLookupDone)
+         return fontEmoji;
+      emojiLookupDone = true;
+
+      if (!opts.fontFallback || !opts.emojifont || !*opts.emojifont)
+         return nullptr;
+
+      if (!FcInit ())
+         return nullptr;
+
+      FcPattern* pat = FcNameParse ((const FcChar8*) opts.emojifont);
+      if (!pat)
+         return nullptr;
+      FcPatternAddBool (pat, FC_COLOR, FcTrue);
+      FcConfigSubstitute (nullptr, pat, FcMatchPattern);
+      FcDefaultSubstitute (pat);
+
+      FcResult res;
+      FcPattern* match = FcFontMatch (nullptr, pat, &res);
+      FcPatternDestroy (pat);
+      if (!match)
+         return nullptr;
+
+      FcChar8* file = nullptr;
+      int index = 0;
+      FcBool color = FcFalse;
+      FcPatternGetBool (match, FC_COLOR, 0, &color);
+      if (FcPatternGetString (match, FC_FILE, 0, &file) == FcResultMatch)
+      {
+         FcPatternGetInteger (match, FC_INDEX, 0, &index);
+         if (color)
+            fontEmoji = loadFallback ((const char*) file, index);
+         else
+            logI << "No colour emoji font found (best match: " << file
+                 << ")" << std::endl;
+      }
+      FcPatternDestroy (match);
+      return fontEmoji;
+   }
+
+   Font*
+   Fontpack::getFallback (uint32_t cp)
+   {
+      auto it = fallbackByCp.find (cp);
+      if (it != fallbackByCp.end ())
+         return it->second;
+
+      Font* result = nullptr;
+
+      if (opts.fontFallback && !fcFallbackInit)
+      {
+         fcFallbackInit = true;
+         if (FcInit ())
+         {
+            FcPattern* pat = FcPatternCreate ();
+            FcPatternAddString (pat, FC_FAMILY,
+               (const FcChar8*) fontRegular->getFace ()->family_name);
+            FcPatternAddString (pat, FC_FAMILY, (const FcChar8*) "monospace");
+            FcConfigSubstitute (nullptr, pat, FcMatchPattern);
+            FcDefaultSubstitute (pat);
+            FcResult res;
+            fcFallbackSet = FcFontSort (nullptr, pat, FcFalse, nullptr, &res);
+            FcPatternDestroy (pat);
+         }
+      }
+
+      FcFontSet* fs = static_cast <FcFontSet*> (fcFallbackSet);
+      for (int k = 0; fs && k < fs->nfont && !result; ++k)
+      {
+         FcPattern* font = fs->fonts [k];
+         FcCharSet* cs = nullptr;
+         if (FcPatternGetCharSet (font, FC_CHARSET, 0, &cs) != FcResultMatch ||
+             !FcCharSetHasChar (cs, cp))
+            continue;
+
+         FcChar8* file = nullptr;
+         int index = 0;
+         if (FcPatternGetString (font, FC_FILE, 0, &file) != FcResultMatch)
+            continue;
+         FcPatternGetInteger (font, FC_INDEX, 0, &index);
+
+         Font* f = loadFallback ((const char*) file, index);
+         if (f && f->hasGlyph (cp))
+            result = f;
+      }
+
+      fallbackByCp [cp] = result;
+      return result;
+   }
+
+   // private methods
+
+   Font*
+   Fontpack::loadFallback (const std::string& file, int index)
+   {
+      const std::string key = file + ":" + std::to_string (index);
+      auto it = fallbackFonts.find (key);
+      if (it != fallbackFonts.end ())
+         return it->second.get ();
+
+      std::unique_ptr <Font> font;
+      try
+      {
+         font = std::make_unique <Font> (file, index);
+      }
+      catch (const std::exception& e)
+      {
+         logW << "Failed to load fallback font: " << e.what () << std::endl;
+      }
+      Font* ret = font.get ();
+      fallbackFonts [key] = std::move (font);
+      return ret;
+   }
+
+   std::unique_ptr <Font>
+   Fontpack::loadVariant (const std::string& file, const char* variant)
+   {
+      if (file.empty ())
+         return nullptr;
+
+      try
+      {
+         auto font = std::make_unique <Font> (file);
+         if (!font->isScalable () &&
+             (font->getPx () != px || font->getPy () != py))
+         {
+            logW << "Ignoring " << variant << " variant: size mismatch, "
+                 << "expected " << px << "x" << py << ", got "
+                 << font->getPx () << "x" << font->getPy () << std::endl;
+            return nullptr;
+         }
+         return font;
+      }
+      catch (const std::runtime_error& e)
+      {
+         logW << "Failed to load " << variant << " variant: " << e.what ()
+              << std::endl;
+         return nullptr;
       }
    }
 

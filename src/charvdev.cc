@@ -10,6 +10,7 @@
  */
 
 #include "charvdev.h"
+#include "glyphcache.h"
 #include "log.h"
 #include "options.h"
 
@@ -84,66 +85,6 @@ namespace
       glTexParameteri (type, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
    }
 
-   void
-   setupAtlasTexture (const zutty::Font& fnt, int idx)
-   {
-      glTexSubImage3D(GL_TEXTURE_2D_ARRAY,
-                      0,    // mipmap level, always zero
-                      0, 0, // X and Y offsets into texture area
-                      idx,  // layer index offset
-                      fnt.getPx () * fnt.getNx (),
-                      fnt.getPy () * fnt.getNy (),
-                      1,    // number of layers, i.e., fonts, loaded
-                      GL_RED, GL_UNSIGNED_BYTE, fnt.getAtlasData ());
-      glCheckError ();
-   }
-
-   void
-   setupAtlasMappingTexture (const zutty::Font& fnt,
-                             GLuint target, GLuint& texture)
-   {
-      auto atlasMap = std::vector <uint8_t> ();
-      atlasMap.resize (2 * 256 * 256, 0);
-
-      // Pre-fill the mapping texture with references to "missing glyph"
-      // and "replacement character" glyphs, if available in the font atlas.
-      const auto itEnd = fnt.getAtlasMap ().end ();
-
-      zutty::Font::AtlasPos apRC {};
-      {
-         auto rcIt =
-            fnt.getAtlasMap ().find (zutty::Unicode_Replacement_Character);
-         if (rcIt != itEnd)
-            apRC = rcIt->second;
-      }
-
-      zutty::Font::AtlasPos apMG {};
-      {
-         auto mgIt = fnt.getAtlasMap ().find (zutty::Missing_Glyph_Marker);
-         if (mgIt != itEnd)
-            apMG = mgIt->second;
-      }
-
-      for (int k = 0; k < 256 * 256; ++k)
-      {
-         const auto& apos = ((k >= 0xd800 && k < 0xe000) || k >= 0xfffe)
-                          ? apRC
-                          : apMG;
-         atlasMap [2 * k] = apos.x;
-         atlasMap [2 * k + 1] = apos.y;
-      }
-
-      // Fill the mapping texture with supported characters
-      for (auto it = fnt.getAtlasMap ().begin (); it != itEnd; ++it)
-      {
-         atlasMap [2 * it->first] = it->second.x;
-         atlasMap [2 * it->first + 1] = it->second.y;
-      }
-      setupTexture (target, GL_TEXTURE_2D, texture);
-      glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, 256, 256, 0,
-                   GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, atlasMap.data ());
-   }
-
    template <typename T> void
    setupStorageBuffer (GLuint index, GLuint& buffer, uint32_t n_items)
    {
@@ -205,48 +146,28 @@ namespace zutty
       glUniform2i (compU_sizeChars, nCols, nRows);
       glUniform1i (compU_showWraps, opts.showWraps ? 1 : 0);
 
-      // Setup atlas texture
-      setupTexture (GL_TEXTURE1, GL_TEXTURE_2D_ARRAY, T_atlas);
-      const Font& reg = fontpk->getRegular ();
-      glTexStorage3D (GL_TEXTURE_2D_ARRAY, 1, GL_R8,
-                      reg.getPx () * reg.getNx (),
-                      reg.getPy () * reg.getNy (),
-                      4); // number of layers
-      glCheckError ();
+      GLint maxTextureSize = 2048;
+      glGetIntegerv (GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+      glyphCache = std::make_unique <GlyphCache> (fontpk, maxTextureSize);
+      glUniform1i (compU_atlasSlotsPerRow, glyphCache->getSlotsPerRow ());
 
-      setupAtlasTexture (reg, 0);
-      setupAtlasTexture (fontpk->getBold (), 1);
-      setupAtlasTexture (fontpk->getItalic (), 2);
-      setupAtlasTexture (fontpk->getBoldItalic (), 3);
-
-      setupAtlasMappingTexture (reg, GL_TEXTURE2, T_atlasMap);
-
-      glUniform2fv (compU_ulMetrics, 8, fontpk->getUlMetrics ());
-
-      // Setup atlas texture for double-width characters
-      if (fontpk->hasDoubleWidth ())
-      {
-         hasDoubleWidth = true;
-
-         setupTexture (GL_TEXTURE3, GL_TEXTURE_2D_ARRAY, T_atlas_dw);
-         const Font& dw = fontpk->getDoubleWidth ();
-         glTexStorage3D (GL_TEXTURE_2D_ARRAY, 1, GL_R8,
-                         dw.getPx () * dw.getNx (),
-                         dw.getPy () * dw.getNy (),
-                         1); // number of layers
-         glCheckError ();
-
-         setupAtlasTexture (dw, 0);
-         setupAtlasMappingTexture (dw, GL_TEXTURE3, T_atlasMap_dw);
-      }
-      glUniform1i (compU_hasDoubleWidth, hasDoubleWidth ? 1 : 0);
-
-      // Now that it's all loaded into GL, no need to keep font data in-memory
-      fontpk->releaseFonts ();
+      glUniform2fv (compU_ulMetrics, 4, fontpk->getUlMetrics ());
    }
 
    CharVdev::~CharVdev ()
    {
+   }
+
+   CharVdev::CellTranslator&
+   CharVdev::getTranslator ()
+   {
+      return *glyphCache;
+   }
+
+   bool
+   CharVdev::checkTranslatorReset ()
+   {
+      return glyphCache->checkReset ();
    }
 
    bool
@@ -335,17 +256,7 @@ namespace zutty
       glUseProgram (P_compute);
       glActiveTexture (GL_TEXTURE0);
       glBindTexture (GL_TEXTURE_2D, T_output);
-      glActiveTexture (GL_TEXTURE1);
-      glBindTexture (GL_TEXTURE_2D_ARRAY, T_atlas);
-      glActiveTexture (GL_TEXTURE2);
-      glBindTexture (GL_TEXTURE_2D, T_atlasMap);
-      if (hasDoubleWidth)
-      {
-         glActiveTexture (GL_TEXTURE3);
-         glBindTexture (GL_TEXTURE_2D_ARRAY, T_atlas_dw);
-         glActiveTexture (GL_TEXTURE4);
-         glBindTexture (GL_TEXTURE_2D, T_atlasMap_dw);
-      }
+      glyphCache->bindTexture (GL_TEXTURE1);
       glCheckError ();
 
       glDispatchCompute (nCols, nRows, 1);
@@ -422,7 +333,8 @@ namespace zutty
       compU_selectDamage = glGetUniformLocation (P_compute, "selectDamage");
       compU_deltaFrame = glGetUniformLocation (P_compute, "deltaFrame");
       compU_showWraps = glGetUniformLocation (P_compute, "showWraps");
-      compU_hasDoubleWidth = glGetUniformLocation (P_compute, "hasDoubleWidth");
+      compU_atlasSlotsPerRow =
+         glGetUniformLocation (P_compute, "atlasSlotsPerRow");
 
       logT << "compute program:"
            << " uniform glyphSize=" << compU_glyphSize
@@ -436,7 +348,7 @@ namespace zutty
            << " selectDamage=" << compU_selectDamage
            << " deltaFrame=" << compU_deltaFrame
            << " showWraps=" << compU_showWraps
-           << " hasDoubleWidth=" << compU_hasDoubleWidth
+           << " atlasSlotsPerRow=" << compU_atlasSlotsPerRow
            << std::endl;
 
       P_draw = glCreateProgram ();

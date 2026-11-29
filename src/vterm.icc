@@ -203,6 +203,7 @@ namespace zutty
    Vterm::resetTerminal ()
    {
       resetScreen ();
+      prevGlyph = PrevGlyph {};
       resetAttrs ();
 
       switchColMode (ColMode::C80);
@@ -508,28 +509,85 @@ namespace zutty
       }
    }
 
+   inline bool
+   Vterm::joinPrevGlyph (uint32_t pt, int w)
+   {
+      if (!prevGlyph.valid ||
+          prevGlyph.posX != posX || prevGlyph.lastCol != lastCol ||
+          prevGlyph.cellY != posY)
+         return false;
+
+      const auto& prev = static_cast <const Frame*> (cf)->getCell (
+         prevGlyph.cellY, prevGlyph.cellX);
+      if (prev.getId () != prevGlyph.id)
+         return false;
+
+      auto& reg = GlyphRegistry::instance ();
+      const uint32_t base = reg.baseCodePoint (prevGlyph.id);
+      bool join = false;
+      bool widen = false;
+
+      if (w == 0)
+         join = true;
+      else if (prevGlyph.lastCp == Zero_Width_Joiner)
+         join = true; // emoji ZWJ sequence
+      else if (isEmojiModifier (pt) && prevGlyph.width == 2 &&
+               isLikelyEmoji (base))
+         join = true; // skin tone modifier
+      else if (isRegionalIndicator (pt) && isRegionalIndicator (base) &&
+               prevGlyph.id == base && prevGlyph.width == 1 &&
+               !lastCol && posX == prevGlyph.cellX + 1)
+         join = widen = true; // pair of regional indicators: a flag
+
+      if (!join)
+         return false;
+
+      uint32_t id = reg.append (prevGlyph.id, pt);
+      if (id == prevGlyph.id)
+         return true; // could not extend cluster; drop code point
+
+      auto& c = cf->getCell (prevGlyph.cellY, prevGlyph.cellX);
+      c.setId (id);
+      prevGlyph.id = id;
+      prevGlyph.lastCp = pt;
+
+      if (widen)
+      {
+         // The flag occupies the cell of the second indicator as well,
+         // so the cursor advances just as for two narrow characters.
+         c.dwidth = 1;
+         auto& cont = cf->getCell (posY, posX);
+         cont = attrs;
+         cont.dwidth_cont = 1;
+         if (posX == nColsEff - 1)
+            lastCol = true;
+         else
+            ++posX;
+         prevGlyph.width = 2;
+         prevGlyph.posX = posX;
+         prevGlyph.lastCol = lastCol;
+      }
+      return true;
+   }
+
    inline void
    Vterm::placeGraphicChar ()
    {
-      auto pt = utf8dec.getUnicode ();
-      auto w = wcwidth (pt);
+      uint32_t pt = utf8dec.getUnicode ();
+      int w = charWidth (pt);
 
-      if (!w) // zero-width code
-         return;
-
-      if (pt > 0xffff)
-      {
-         // Code outside the Unicode BMP -- not supported.
-         // Would get truncated anyway; this is safer and more deterministic.
-         pt = Missing_Glyph_Marker;
-      }
-
-      if (w < 0)
+      if (w < 0 || (pt >= 0xd800 && pt < 0xe000) || pt > 0x10ffff)
       {
          // Render codes with no visual representation as a Unicode RC
          w = 1;
          pt = Unicode_Replacement_Character;
       }
+
+      if (joinPrevGlyph (pt, w))
+         return;
+
+      if (!w) // zero-width code with nothing to attach to
+         return;
 
       if (autoWrapMode && lastCol)
       {
@@ -537,28 +595,52 @@ namespace zutty
          inp_CR ();
          inp_LF ();
       }
+      else if (w == 2 && autoWrapMode && posX == nColsEff - 1 && posX > 0)
+      {
+         // Wide character does not fit on the remainder of the line:
+         // leave the last column empty and wrap (as xterm does).
+         auto& c = cf->getCell (posY, posX);
+         c = attrs;
+         c.wrap = 1;
+         inp_CR ();
+         inp_LF ();
+      }
 
       if (insertMode)
       {
          nInputOps = 1;
-         inputOps [0] = 1;
+         inputOps [0] = w;
          csi_ICH ();
       }
 
+      const uint16_t cellX = posX;
       auto& c = cf->getCell (posY, posX);
       c = attrs;
-      c.uc_pt = pt;
+      c.setId (pt);
 
       if (w == 2 && posX < nColsEff - 1)
       {
          c.dwidth = 1;
-         cf->getCell (posY, ++posX).dwidth_cont = 1;
+         auto& cont = cf->getCell (posY, ++posX);
+         cont = attrs;
+         cont.dwidth_cont = 1;
       }
+      else
+         w = 1;
 
       if (posX == nColsEff - 1)
          lastCol = true;
       else
          ++posX;
+
+      prevGlyph.valid = true;
+      prevGlyph.cellX = cellX;
+      prevGlyph.cellY = posY;
+      prevGlyph.posX = posX;
+      prevGlyph.lastCol = lastCol;
+      prevGlyph.id = pt;
+      prevGlyph.lastCp = pt;
+      prevGlyph.width = w;
    }
 
    inline void
@@ -1562,7 +1644,7 @@ namespace zutty
          switch (attr)
          {
          case 0:
-            attrs.uc_pt = ' ';
+            attrs.setId (' ');
             attrs.bold = 0;
             attrs.italic = 0;
             attrs.underline = 0;

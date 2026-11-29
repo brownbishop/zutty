@@ -80,10 +80,20 @@ namespace zutty
             assert (m.nCols == lastFrame.nCols);
             assert (m.nRows == lastFrame.nRows);
 
+            auto& tr = charVdev->getTranslator ();
             if (delta)
-               lastFrame.deltaCopyCells (m.cells);
+               lastFrame.deltaCopyCells (m.cells, tr);
             else
-               lastFrame.fullCopyCells (m.cells);
+               lastFrame.fullCopyCells (m.cells, tr);
+
+            // If the glyph cache was flushed while translating, cells
+            // translated before that point are invalid: redo all of them.
+            if (charVdev->checkTranslatorReset ())
+            {
+               lastFrame.fullCopyCells (m.cells, tr);
+               charVdev->checkTranslatorReset ();
+               delta = false;
+            }
          }
 
          charVdev->setDeltaFrame (delta);

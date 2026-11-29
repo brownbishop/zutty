@@ -12,6 +12,8 @@
 #pragma once
 
 #include "frame.h"
+#include "glyphreg.h"
+#include "unicode.h"
 #include "utf8.h"
 
 #include <cstdint>
@@ -232,6 +234,7 @@ namespace zutty
       void showCursor ();
       void hideCursor ();
       void inputGraphicChar (unsigned char ch);
+      bool joinPrevGlyph (uint32_t pt, int w);
       void placeGraphicChar ();
       void jumpToNextTabStop ();
       void setFgFromPalIx ();
@@ -338,6 +341,24 @@ namespace zutty
       uint16_t marginTop;     // current margin top (copy of frame field)
       uint16_t marginBottom;  // current margin bottom (copy of frame field)
       bool lastCol = false;
+
+      /* The most recently placed graphic character, to which subsequent
+       * zero-width code points (combining marks, ZWJ, variation selectors,
+       * skin tone modifiers, ...) are attached to form a grapheme cluster.
+       * Only valid as long as the cursor has not moved since placement.
+       */
+      struct PrevGlyph
+      {
+         bool valid = false;
+         uint16_t cellX = 0;  // position of the cell holding the glyph
+         uint16_t cellY = 0;
+         uint16_t posX = 0;   // cursor state right after placement
+         bool lastCol = false;
+         uint32_t id = 0;     // glyph id placed into the cell
+         uint32_t lastCp = 0; // last code point of the cluster
+         int width = 1;
+      };
+      PrevGlyph prevGlyph;
 
       CharVdev::Cell attrs;   // prototype cell with current attributes
       Color* fg = &attrs.fg;

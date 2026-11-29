@@ -60,6 +60,7 @@ namespace zutty
       {"cr",          SepArg,   nullptr,   nullptr,   "Cursor color"},
       {"display",     SepArg,   nullptr,   nullptr,   "Display to connect to"},
       {"dwfont",      SepArg,   nullptr,   "18x18ja", "Double-width font to use"},
+      {"emojifont",   SepArg,   nullptr,   "emoji",   "Colour emoji font (fontconfig pattern)"},
       {"fg",          SepArg,   nullptr,   "#fff",    "Foreground color"},
       {"font",        SepArg,   nullptr,   "9x18",    "Font to use"},
       {"fontsize",    SepArg,   nullptr,   "16",      "Font size"},
@@ -89,6 +90,7 @@ namespace zutty
       {"altSendsEscape",    "true",        "Encode Alt key as ESC prefix"},
       {"bellIsAudible",     "true",        "Invoke audible bell (XBell) on ^G"},
       {"bellIsUrgent",      "false",       "Signal bell to WM as Urgency Hint"},
+      {"fontFallback",      "true",        "Find fonts for missing glyphs via fontconfig"},
       {"modifyOtherKeys",   "1",           "Key modifier encoding level; 0..2"},
       {"color0",            "#000000",     "Palette color 0"},
       {"color1",            "#cd0000",     "Palette color 1"},
@@ -124,6 +126,7 @@ namespace zutty
       uint16_t saveLines;
       const char* display;
       const char* dwfontname;
+      const char* emojifont;
       const char* fontname;
       const char* fontpath;
       const char* name;
@@ -139,6 +142,7 @@ namespace zutty
       bool bellIsAudible;
       bool bellIsUrgent;
       bool boldColors;
+      bool fontFallback;
       bool glinfo;
       bool login;
       bool showWraps;

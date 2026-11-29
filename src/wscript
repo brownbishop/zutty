@@ -12,4 +12,4 @@ def build(bld):
     src = bld.path.ant_glob('*.cc')
     bld.program(features='cxx', source=src, target=bld.env.target,
                 includes='shader',
-                use=['EGL', 'FT', 'GLES', 'THREAD', 'XMU'])
+                use=['EGL', 'FC', 'FT', 'GLES', 'HB', 'THREAD', 'XMU'])

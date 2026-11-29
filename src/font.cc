@@ -12,7 +12,8 @@
 #include "font.h"
 #include "log.h"
 #include "options.h"
-#include "utf8.h"
+
+#include <hb-ft.h>
 
 #include <algorithm>
 #include <cmath>
@@ -23,168 +24,223 @@
 
 namespace zutty
 {
-   Font::Font (const std::string& filename_)
-      : filename (filename_)
-      , overlay (false)
+   FT_Library
+   freetypeLibrary ()
    {
-      load ();
+      static FT_Library ft = nullptr;
+      if (!ft && FT_Init_FreeType (&ft))
+         throw std::runtime_error ("Could not initialize FreeType library");
+      return ft;
    }
 
-   Font::Font (const std::string& filename_, const Font& priFont, Overlay_)
-      : filename (filename_)
-      , overlay (true)
-      , px (priFont.getPx ())
-      , py (priFont.getPy ())
-      , baseline (priFont.getBaseline ())
-      , ulTop (priFont.getUlTop ())
-      , ulThick (priFont.getUlThick ())
-      , nx (priFont.getNx ())
-      , ny (priFont.getNy ())
-      , atlasBuf (priFont.getAtlas ())
-      , atlasMap (priFont.getAtlasMap ())
+   // Canvas
+
+   bool
+   Canvas::inkBox (int& x0, int& y0, int& x1, int& y1) const
    {
-      load ();
+      x0 = width; y0 = height; x1 = 0; y1 = 0;
+      for (int y = 0; y < height; ++y)
+         for (int x = 0; x < width; ++x)
+            if (at (x, y) [3])
+            {
+               x0 = std::min (x0, x);
+               y0 = std::min (y0, y);
+               x1 = std::max (x1, x + 1);
+               y1 = std::max (y1, y + 1);
+            }
+      return x0 < x1 && y0 < y1;
    }
 
-   Font::Font (const std::string& filename_, const Font& priFont, DoubleWidth_)
-      : filename (filename_)
-      , dwidth (true)
-      , px (2 * priFont.getPx ())
-      , py (priFont.getPy ())
+   static inline void
+   blendOver (uint8_t* dst, unsigned r, unsigned g, unsigned b, unsigned a)
    {
-      load ();
+      const unsigned ia = 255 - a;
+      dst [0] = std::min (255u, r + (dst [0] * ia + 127) / 255);
+      dst [1] = std::min (255u, g + (dst [1] * ia + 127) / 255);
+      dst [2] = std::min (255u, b + (dst [2] * ia + 127) / 255);
+      dst [3] = std::min (255u, a + (dst [3] * ia + 127) / 255);
+   }
+
+   void
+   Canvas::blit (const FT_Bitmap& bmp, int dx, int dy)
+   {
+      for (int j = 0; j < (int)bmp.rows; ++j)
+      {
+         const int y = dy + j;
+         if (y < 0 || y >= height)
+            continue;
+         const uint8_t* row = bmp.buffer + j * bmp.pitch;
+         for (int k = 0; k < (int)bmp.width; ++k)
+         {
+            const int x = dx + k;
+            if (x < 0 || x >= width)
+               continue;
+            unsigned r, g, b, a;
+            switch (bmp.pixel_mode)
+            {
+            case FT_PIXEL_MODE_MONO:
+               a = (row [k / 8] & (0x80 >> (k % 8))) ? 255 : 0;
+               r = g = b = a;
+               break;
+            case FT_PIXEL_MODE_GRAY:
+               a = row [k];
+               if (bmp.num_grays != 256 && bmp.num_grays > 1)
+                  a = a * 255 / (bmp.num_grays - 1);
+               r = g = b = a;
+               break;
+            case FT_PIXEL_MODE_BGRA:
+               b = row [4 * k];
+               g = row [4 * k + 1];
+               r = row [4 * k + 2];
+               a = row [4 * k + 3];
+               color = true;
+               break;
+            default:
+               return;
+            }
+            if (a)
+               blendOver (at (x, y), r, g, b, a);
+         }
+      }
+   }
+
+   void
+   Canvas::drawScaled (const Canvas& src, int sx0, int sy0, int sx1, int sy1,
+                       float dx, float dy, float scale)
+   {
+      if (src.color)
+         color = true;
+
+      // destination area covered
+      const int tx0 = std::max (0, (int)std::floor (dx));
+      const int ty0 = std::max (0, (int)std::floor (dy));
+      const int tx1 = std::min (width, (int)std::ceil (dx + (sx1-sx0) * scale));
+      const int ty1 = std::min (height, (int)std::ceil (dy + (sy1-sy0) * scale));
+
+      // Box filter: each destination pixel averages the source area it covers
+      for (int ty = ty0; ty < ty1; ++ty)
+      {
+         const float fy0 = sy0 + (ty - dy) / scale;
+         const float fy1 = sy0 + (ty + 1 - dy) / scale;
+         for (int tx = tx0; tx < tx1; ++tx)
+         {
+            const float fx0 = sx0 + (tx - dx) / scale;
+            const float fx1 = sx0 + (tx + 1 - dx) / scale;
+            float acc [4] = {0, 0, 0, 0};
+            float wsum = 0;
+            for (int sy = std::max (sy0, (int)std::floor (fy0));
+                 sy < std::min (sy1, (int)std::ceil (fy1)); ++sy)
+            {
+               const float wy = std::min (fy1, sy + 1.0f) -
+                                std::max (fy0, (float)sy);
+               if (wy <= 0)
+                  continue;
+               for (int sx = std::max (sx0, (int)std::floor (fx0));
+                    sx < std::min (sx1, (int)std::ceil (fx1)); ++sx)
+               {
+                  const float wx = std::min (fx1, sx + 1.0f) -
+                                   std::max (fx0, (float)sx);
+                  if (wx <= 0)
+                     continue;
+                  const float w = wx * wy;
+                  const uint8_t* p = src.at (sx, sy);
+                  for (int c = 0; c < 4; ++c)
+                     acc [c] += w * p [c];
+                  wsum += w;
+               }
+            }
+            // Normalize by the full pixel area (not wsum), so that edges
+            // partially outside the source become partially transparent.
+            const float area = (fx1 - fx0) * (fy1 - fy0);
+            if (wsum <= 0 || area <= 0)
+               continue;
+            unsigned v [4];
+            for (int c = 0; c < 4; ++c)
+               v [c] = std::min (255.0f, acc [c] / area + 0.5f);
+            if (v [3])
+               blendOver (at (tx, ty), v [0], v [1], v [2], v [3]);
+         }
+      }
+   }
+
+   // Font
+
+   Font::Font (const std::string& filename_, int faceIndex)
+      : filename (filename_)
+   {
+      logI << "Loading " << filename << std::endl;
+      if (FT_New_Face (freetypeLibrary (), filename.c_str (), faceIndex, &face))
+         throw std::runtime_error (std::string ("Failed to load font ") +
+                                   filename);
+
+      logT << "Family: " << face->family_name
+           << "; Style: " << face->style_name
+           << "; Glyphs: " << face->num_glyphs
+           << "; Scalable: " << (FT_IS_SCALABLE (face) ? "yes" : "no")
+           << "; Color: " << (FT_HAS_COLOR (face) ? "yes" : "no")
+           << std::endl;
+
+      if (face->num_fixed_sizes > 0)
+         setupFixed ();
+      else
+         setupScaled ();
+
+      initialPixelSize = pixelSize;
+      hbFont = hb_ft_font_create_referenced (face);
+   }
+
+   Font::~Font ()
+   {
+      if (hbFont)
+         hb_font_destroy (hbFont);
+      if (face)
+         FT_Done_Face (face);
+   }
+
+   bool
+   Font::hasGlyph (uint32_t cp) const
+   {
+      return FT_Get_Char_Index (face, cp) != 0;
+   }
+
+   void
+   Font::setPixelSize (int size)
+   {
+      if (!isScalable () || face->num_fixed_sizes > 0 || size == pixelSize)
+         return;
+      if (size < 1)
+         size = 1;
+      if (FT_Set_Pixel_Sizes (face, 0, size) == 0)
+      {
+         pixelSize = size;
+         hb_ft_font_changed (hbFont);
+      }
+   }
+
+   void
+   Font::resetPixelSize ()
+   {
+      setPixelSize (initialPixelSize);
+   }
+
+   int
+   Font::getAscent () const
+   {
+      int asc = face->size ? face->size->metrics.ascender / 64 : 0;
+      return asc > 0 ? asc : pixelSize * 4 / 5;
+   }
+
+   int
+   Font::getDescent () const
+   {
+      int desc = face->size ? -face->size->metrics.descender / 64 : 0;
+      return desc > 0 ? desc : pixelSize / 5;
    }
 
    // private methods
 
-   bool Font::isLoadableChar (FT_ULong c)
-   {
-      if (c == Missing_Glyph_Marker)
-         return true;
-
-      if (c == Unicode_Replacement_Character)
-         return true;
-
-      // Discard everything outside the Basic Multilingual Plane
-      if (c > std::numeric_limits<uint16_t>::max ())
-         return false;
-
-      return ((dwidth && wcwidth (c) == 2) ||
-              (!dwidth && wcwidth (c) < 2));
-   }
-
-   void Font::load ()
-   {
-      FT_Library ft;
-      FT_Face face;
-
-      if (FT_Init_FreeType (&ft))
-         throw std::runtime_error ("Could not initialize FreeType library");
-      logI << "Loading " << filename << " as "
-           << (overlay ? "overlay" : (dwidth ? "double-width" : "primary"))
-           << std::endl;
-      if (FT_New_Face (ft, filename.c_str (), 0, &face))
-         throw std::runtime_error (std::string ("Failed to load font ") +
-                                   filename);
-
-      /* Determine the number of glyphs to actually load.
-       * We need this number up front to compute the atlas geometry.
-       */
-      int num_glyphs = 0;
-      {
-         FT_UInt gindex;
-         FT_ULong charcode = FT_Get_First_Char (face, &gindex);
-         while (gindex != 0)
-         {
-            if (isLoadableChar (charcode))
-               ++ num_glyphs;
-            charcode = FT_Get_Next_Char (face, charcode, &gindex);
-         }
-      }
-
-      logT << "Family: " << face->family_name
-           << "; Style: " << face->style_name
-           << "; Faces: " << face->num_faces
-           << "; Glyphs: " << num_glyphs << " to load ("
-           << face->num_glyphs << " total)"
-           << std::endl;
-
-      if (face->num_fixed_sizes > 0)
-         loadFixed (face);
-      else
-         loadScaled (face);
-
-      /* Given that we have num_glyphs glyphs to load, with each
-       * individual glyph having a size of px * py, compute nx and ny so
-       * that the resulting atlas texture geometry is closest to a square.
-       * We use one extra glyph space to guarantee a blank glyph at (0,0).
-       */
-      if (!overlay)
-      {
-         unsigned n_glyphs = num_glyphs + 1;
-         unsigned long total_pixels = n_glyphs * px * py;
-         double side = sqrt (total_pixels);
-         nx = side / px;
-         ny = side / py;
-         while ((unsigned) nx * ny < n_glyphs)
-         {
-            if (px * nx < py * ny)
-               ++nx;
-            else
-               ++ny;
-         }
-
-         if (nx > 255 || ny > 255)
-         {
-            logE << "Atlas geometry not addressable by single byte coords. "
-                 << "Please report this as a bug with your font attached!"
-                 << std::endl;
-            throw std::runtime_error ("Impossible atlas geometry");
-         }
-
-         logT << "Atlas texture geometry: " << nx << "x" << ny
-              << " glyphs of " << px << "x" << py << " each, "
-              << "yielding pixel size " << nx*px << "x" << ny*py << "."
-              << std::endl;
-         logT << "Atlas holds space for " << nx*ny << " glyphs, "
-              << n_glyphs << " will be used, empty: "
-              << nx*ny - n_glyphs << " ("
-              << 100.0 * (nx*ny - n_glyphs) / (nx*ny)
-              << "%)" << std::endl;
-
-         size_t atlas_bytes = nx * px * ny * py;
-         logT << "Allocating " << atlas_bytes << " bytes for atlas buffer"
-              << std::endl;
-         atlasBuf.resize (atlas_bytes, 0);
-      }
-
-      FT_UInt gindex;
-      FT_ULong charcode = FT_Get_First_Char (face, &gindex);
-      while (gindex != 0)
-      {
-         if (isLoadableChar (charcode))
-         {
-            if (overlay)
-            {
-               const auto& it = atlasMap.find (charcode);
-               if (it != atlasMap.end ())
-               {
-                  loadFace (face, charcode, it->second);
-               }
-            }
-            else
-            {
-               loadFace (face, charcode);
-            }
-         }
-         charcode = FT_Get_Next_Char (face, charcode, &gindex);
-      }
-
-      FT_Done_Face (face);
-      FT_Done_FreeType (ft);
-   }
-
-   void Font::loadFixed (const FT_Face& face)
+   void
+   Font::setupFixed ()
    {
       int bestIdx = -1;
       int bestHeightDiff = std::numeric_limits<int>::max ();
@@ -206,47 +262,28 @@ namespace zutty
          logT << oss.str () << std::endl;
       }
 
-      logT << "Configured size: " << (int)opts.fontsize
-           << "; Best matching fixed size: "
-           << face->available_sizes[bestIdx].width
-           << "x" << face->available_sizes[bestIdx].height
-           << std::endl;
-
-      if (bestHeightDiff > 1 && face->units_per_EM > 0)
+      if (bestHeightDiff > 1 && FT_IS_SCALABLE (face))
       {
          logT << "Size mismatch too large, fallback to rendering outlines."
               << std::endl;
-         loadScaled (face);
+         setupScaled ();
          return;
       }
 
       const auto& facesize = face->available_sizes [bestIdx];
+      px = facesize.width;
+      py = facesize.height;
+      baseline = 0;
+      ulTop = py - 1.0;
+      ulThick = 1.0;
+      pixelSize = facesize.height;
 
-      if (overlay || dwidth)
-      {
-         if (px != facesize.width)
-            throw std::runtime_error (
-               filename + ": size mismatch, expected px=" + std::to_string (px)
-               + ", got: " + std::to_string (facesize.width));
-         if (py != facesize.height)
-            throw std::runtime_error (
-               filename + ": size mismatch, expected py=" + std::to_string (py)
-               + ", got: " + std::to_string (facesize.height));
-      }
-      else
-      {
-         px = facesize.width;
-         py = facesize.height;
-         baseline = 0;
-         ulTop = py - 1.0;
-         ulThick = 1.0;
-      }
+      if (FT_Select_Size (face, bestIdx))
+         throw std::runtime_error ("Could not select font size");
+
       logI << "Glyph size " << px << "x" << py << std::endl;
 
-      if (FT_Set_Pixel_Sizes (face, px, py))
-         throw std::runtime_error ("Could not set pixel sizes");
-
-      if (!overlay && face->height)
+      if (face->height && face->units_per_EM > 1)
       {
          // If we are loading a fixed bitmap strike of an otherwise scaled
          // font, we need the baseline as well as the underline metrics.
@@ -260,18 +297,24 @@ namespace zutty
             (double)face->underline_thickness / face->units_per_EM;
          ulTop = baseline - utop - uthick / 2.0;
          ulThick = uthick;
-
-         logI << "Baseline " << baseline
-              << ", underline top at " << ulTop << " thickness " << ulThick
-              << std::endl;
       }
+      else if (face->size && face->size->metrics.ascender > 0)
+      {
+         baseline = face->size->metrics.ascender / 64;
+      }
+
+      logI << "Baseline " << baseline
+           << ", underline top at " << ulTop << " thickness " << ulThick
+           << std::endl;
    }
 
-   void Font::loadScaled (const FT_Face& face)
+   void
+   Font::setupScaled ()
    {
       logI << "Pixel size " << (int)opts.fontsize << std::endl;
       if (FT_Set_Pixel_Sizes (face, 0, opts.fontsize))
          throw std::runtime_error ("Could not set pixel sizes");
+      pixelSize = opts.fontsize;
 
       double tpx = opts.fontsize *
          (double)face->max_advance_width / face->units_per_EM;
@@ -279,15 +322,10 @@ namespace zutty
          (double)face->ascender / face->units_per_EM;
       double tpy_desc = opts.fontsize *
          (double)face->descender / face->units_per_EM;
-      if (!overlay && !dwidth)
-      {
-         px = trunc (tpx);
-         py = trunc (tpy_asc) + trunc (-tpy_desc);
-      }
-      if (!overlay)
-      {
-         baseline = trunc (tpy_asc);
-      }
+
+      px = trunc (tpx);
+      py = trunc (tpy_asc) + trunc (-tpy_desc);
+      baseline = trunc (tpy_asc);
       logI << "Glyph size " << px << "x" << py << ", baseline " << baseline
            << std::endl;
 
@@ -300,105 +338,6 @@ namespace zutty
 
       logI << "Underline top at " << ulTop << " thickness " << ulThick
            << std::endl;
-   }
-
-   void Font::loadFace (const FT_Face& face, FT_ULong c)
-   {
-      const uint8_t atlas_row = atlas_seq / nx;
-      const uint8_t atlas_col = atlas_seq - nx * atlas_row;
-      const AtlasPos apos = {atlas_col, atlas_row};
-
-      loadFace (face, c, apos);
-      atlasMap [c] = apos;
-      ++atlas_seq;
-   }
-
-   void Font::loadFace (const FT_Face& face, FT_ULong c, const AtlasPos& apos)
-   {
-      if (FT_Load_Char (face, c, FT_LOAD_RENDER))
-      {
-         throw std::runtime_error (
-            std::string ("FreeType: Failed to load glyph for char ") +
-            std::to_string (c));
-      }
-
-      // destination pixel offset
-      int dx = face->glyph->bitmap_left;
-      int dy = baseline > 0 ? baseline - face->glyph->bitmap_top : 0;
-
-      // source skip horiz and vert
-      const int sh = std::max (0, -dy);
-      const int sw = std::max (0, -dx);
-      dx += sw;
-      dy += sh;
-
-      // raw/rasterized bitmap dimensions
-      const auto& bmp = face->glyph->bitmap;
-      const int bh = std::min ({(int)bmp.rows - sh, py - dy});
-      const int bw = std::min ({(int)bmp.width - sw, px - dx});
-
-      const int atlas_row_offset = nx * px * py;
-      const int atlas_glyph_offset = apos.y * atlas_row_offset + apos.x * px;
-      const int atlas_write_offset = atlas_glyph_offset + nx * px * dy + dx;
-
-      if (overlay) // clear glyph area, as we are overwriting an existing glyph
-      {
-         for (int j = 0; j < py; ++j)
-         {
-            uint8_t* atl_dst_row =
-               atlasBuf.data () + atlas_glyph_offset + j * nx * px;
-            for (int k = 0; k < px; ++k)
-            {
-               *atl_dst_row++ = 0;
-            }
-         }
-      }
-
-      /* Load bitmap into atlas buffer area. Each row in the bitmap
-       * occupies bitmap.pitch bytes (with padding); this is the
-       * increment in the input bitmap array per row.
-       *
-       * Interpretation of bytes within the bitmap rows is subject to
-       * bitmap.pixel_mode, essentially either 8 bits (256-scale gray)
-       * per pixel, or 1 bit (mono) per pixel. Leftmost pixel is MSB.
-       *
-       */
-      const uint8_t* bmp_src_row;
-      uint8_t* atl_dst_row;
-      switch (bmp.pixel_mode)
-      {
-      case FT_PIXEL_MODE_MONO:
-         for (int j = sh; j < bh; ++j)
-         {
-            bmp_src_row = bmp.buffer + j * bmp.pitch;
-            atl_dst_row = atlasBuf.data () + atlas_write_offset + j * nx * px;
-            uint8_t byte = 0;
-            for (int k = 0; k < bw; ++k)
-            {
-               if (k % 8 == 0)
-                  byte = *bmp_src_row++;
-               if (k >= sw)
-                  *atl_dst_row++ = (byte & 0x80) ? 0xFF : 0;
-               byte <<= 1;
-            }
-         }
-         break;
-      case FT_PIXEL_MODE_GRAY:
-         for (int j = 0; j < bh; ++j)
-         {
-            bmp_src_row = bmp.buffer + (j + sh) * bmp.pitch + sw;
-            atl_dst_row = atlasBuf.data () + atlas_write_offset + j * nx * px;
-            for (int k = 0; k < bw; ++k)
-            {
-               *atl_dst_row++ = *bmp_src_row++;
-            }
-         }
-         break;
-      default:
-         throw std::runtime_error (
-            std::string ("Unhandled pixel_type=") +
-            std::to_string (bmp.pixel_mode));
-      }
    }
 
 } // namespace zutty

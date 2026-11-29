@@ -13,10 +13,8 @@
 
 layout (local_size_x = 1, local_size_y = 1) in;
 layout (rgba8, binding = 0) writeonly lowp uniform image2D imgOut;
-layout (binding = 1) uniform lowp sampler2DArray atlas;
-layout (binding = 2) uniform lowp sampler2D atlasMap;
-layout (binding = 3) uniform lowp sampler2DArray atlas_dw;
-layout (binding = 4) uniform lowp sampler2D atlasMap_dw;
+layout (binding = 1) uniform lowp sampler2D atlas; // premultiplied RGBA
+uniform highp int atlasSlotsPerRow;
 uniform lowp ivec2 glyphSize;
 uniform lowp ivec2 sizeChars;
 uniform lowp vec2 ulMetrics [4]; // Per-font underlines: .x: top, .y: thickness
@@ -28,7 +26,6 @@ uniform lowp int selectRectMode;
 uniform highp ivec2 selectDamage;
 uniform lowp int deltaFrame;
 uniform lowp int showWraps;
-uniform lowp int hasDoubleWidth;
 
 struct Cell
 {
@@ -86,11 +83,12 @@ void main ()
           (idx < selectDamage.x || idx >= selectDamage.y))
          return;
    }
-   vmem.cells [idx].charData = bitfieldInsert (cell.charData, 0u, 23, 1);
+   // clear dirty bit
+   vmem.cells [idx].charData = bitfieldInsert (cell.charData, 0u, 25, 1);
 
-   ivec2 charCode =
-      ivec2 (bitfieldExtract (cell.charData, 0, 8),  // Lowest byte
-             bitfieldExtract (cell.charData, 8, 8)); // Next-lowest byte
+   // Atlas slot: low 16 bits in charData, high 8 bits in the top byte of fg
+   highp int slot = int (bitfieldExtract (cell.charData, 0, 16)) |
+                    (int (bitfieldExtract (cell.fg, 24, 8)) << 16);
 
    uint dwidth = bitfieldExtract (cell.charData, 16, 1);
    uint dwidth_cont = bitfieldExtract (cell.charData, 17, 1);
@@ -103,21 +101,18 @@ void main ()
       if (bitfieldExtract (vmem.cells [idx + 1].charData, 17, 1) != 1u)
          dwidth = 0u;
    }
+   else
+      dwidth = 0u;
 
-   uint fontIdx = 0u; // 0 -> Normal; 1 -> Bold; 2 -> Italic; 3 -> BoldItalic
-   if (dwidth == 0u)
-      fontIdx = bitfieldExtract (cell.charData, 18, 2);
+   uint fontIdx = bitfieldExtract (cell.charData, 18, 2);
    uint underline = bitfieldExtract (cell.charData, 20, 1);
    uint inverse = bitfieldExtract (cell.charData, 21, 1);
    uint conceal = bitfieldExtract (cell.charData, 22, 1);
    uint crossedout = bitfieldExtract (cell.charData, 23, 1);
    uint wrap = bitfieldExtract (cell.charData, 24, 1);
+   uint colorGlyph = bitfieldExtract (cell.charData, 26, 1);
 
-   ivec2 atlasPos;
-   if (dwidth == 0u)
-      atlasPos = ivec2 (vec2 (256) * texelFetch (atlasMap, charCode, 0).zw);
-   else
-      atlasPos = ivec2 (vec2 (256) * texelFetch (atlasMap_dw, charCode, 0).zw);
+   ivec2 atlasPos = ivec2 (slot % atlasSlotsPerRow, slot / atlasSlotsPerRow);
 
    vec3 fgColor = colorFromRGBu8 (cell.fg);
    vec3 bgColor = colorFromRGBu8 (cell.bg);
@@ -142,10 +137,6 @@ void main ()
       fgColor = bgColor;
       bgColor = tmp;
    }
-   if (conceal == 1u)
-   {
-      fgColor = bgColor;
-   }
    if (crColor == bgColor)
    {
       crColor = vec3 (1.0) - crColor;
@@ -160,54 +151,24 @@ void main ()
    if (dwidth == 1u)
       cellSize = ivec2 (2, 1) * glyphSize;
 
-   ivec2 src = atlasPos * cellSize;
+   ivec2 src = atlasPos * glyphSize;
    ivec2 dst = charPos * glyphSize;
 
-   if (dwidth == 0u)
-   {  // render regular cell
-      for (int k = 0; k < cellSize.y; k++)
+   for (int k = 0; k < cellSize.y; k++)
+   {
+      vec3 ulBg = underlinedBg (underline == 1u, ulMetrics [fontIdx],
+                                k, bgColor, fgColor);
+      for (int j = 0; j < cellSize.x; j++)
       {
-         vec3 ulBg = underlinedBg (underline == 1u, ulMetrics [fontIdx],
-                                   k, bgColor, fgColor);
-         for (int j = 0; j < cellSize.x; j++)
-         {
-            ivec3 txc = ivec3 (src + ivec2 (j, k), fontIdx);
-            float lumi = texelFetch (atlas, txc, 0).r;
-            vec4 pixel = vec4 (mix (ulBg, fgColor, lumi), 1.0);
-            imageStore (imgOut, dst + ivec2 (j, k), pixel);
-         }
-      }
-   }
-   else if (hasDoubleWidth == 1)
-   {  // render double-width cell
-      for (int k = 0; k < cellSize.y; k++)
-      {
-         vec3 ulBg = underlinedBg (underline == 1u, ulMetrics [fontIdx],
-                                   k, bgColor, fgColor);
-         for (int j = 0; j < cellSize.x; j++)
-         {
-            ivec3 txc = ivec3 (src + ivec2 (j, k), fontIdx);
-            float lumi = texelFetch (atlas_dw, txc, 0).r;
-            vec4 pixel = vec4 (mix (ulBg, fgColor, lumi), 1.0);
-            imageStore (imgOut, dst + ivec2 (j, k), pixel);
-         }
-      }
-   }
-   else
-   {  // no double-width font -- draw an empty box
-      for (int k = 0; k < cellSize.y; k++)
-      {
-         for (int j = 0; j < cellSize.x; j++)
-         {
-            float lumi = 0.0;
-            if ((0 < j && j < cellSize.x - 1) &&
-                (0 < k && k < cellSize.y - 1) &&
-                (j == 1 || j == cellSize.x - 2 ||
-                 k == 1 || k == cellSize.y - 2))
-               lumi = 0.7;
-            vec4 pixel = vec4 (mix (bgColor, fgColor, lumi), 1.0);
-            imageStore (imgOut, dst + ivec2 (j, k), pixel);
-         }
+         vec4 texel = texelFetch (atlas, src + ivec2 (j, k), 0);
+         vec3 color;
+         if (conceal == 1u)
+            color = bgColor;
+         else if (colorGlyph == 1u)
+            color = texel.rgb + ulBg * (1.0 - texel.a);
+         else
+            color = mix (ulBg, fgColor, texel.a);
+         imageStore (imgOut, dst + ivec2 (j, k), vec4 (color, 1.0));
       }
    }
 

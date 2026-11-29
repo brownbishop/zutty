@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <map>
 #include <string>
 
 namespace zutty
@@ -29,79 +30,60 @@ namespace zutty
        * the requested font can be loaded, an exception is thrown.
        * Additionally, a double-width font with the given name is optionally
        * located and initialized.
+       *
+       * Glyphs not present in these fonts are looked up in fallback fonts
+       * located via fontconfig (unless disabled), with a preference for a
+       * colour emoji font for emoji.
        */
       Fontpack (const std::string& fontpath,
                 const std::string& fontname,
                 const std::string& dwfontname);
 
-      ~Fontpack () = default;
+      ~Fontpack ();
 
       uint16_t getPx () const { return px; };
       uint16_t getPy () const { return py; };
+      uint16_t getBaseline () const { return baseline; };
 
       const float* getUlMetrics () const { return ulMetrics; };
 
-      const Font& getRegular () const {
-         return * fontRegular.get ();
-      };
+      Font& getRegular () const { return * fontRegular.get (); };
 
-      bool hasBold () const { return fontBold.get () != nullptr; }
+      /* Return the font for style index (0: Regular, 1: Bold, 2: Italic,
+       * 3: BoldItalic), or nullptr if that variant is not available.
+       */
+      Font* getStyle (int style) const;
 
-      const Font& getBold () const {
-         if (hasBold ())
-            return * fontBold.get ();
-         else
-            return * fontRegular.get ();
-      };
+      Font* getDoubleWidth () const { return fontDoubleWidth.get (); };
 
-      bool hasItalic () const { return fontItalic.get () != nullptr; }
+      // Colour emoji font (located on first use); may return nullptr
+      Font* getEmoji ();
 
-      const Font& getItalic () const {
-         if (hasItalic ())
-            return * fontItalic.get ();
-         else
-            return * fontRegular.get ();
-      };
-
-      bool hasBoldItalic () const { return fontBoldItalic.get () != nullptr; }
-
-      const Font& getBoldItalic () const {
-         if (hasBoldItalic ())
-            return * fontBoldItalic.get ();
-         else if (hasItalic ())
-            return * fontItalic.get ();
-         else if (hasBold ())
-            return * fontBold.get ();
-         else
-            return * fontRegular.get ();
-      };
-
-      bool hasDoubleWidth () const { return fontDoubleWidth.get () != nullptr; }
-
-      const Font& getDoubleWidth () const {
-         if (! hasDoubleWidth ())
-            throw std::runtime_error ("No DoubleWidth font present!");
-         return * fontDoubleWidth.get ();
-      };
-
-      void releaseFonts ()
-      {
-         fontRegular = nullptr;
-         fontBold = nullptr;
-         fontItalic = nullptr;
-         fontBoldItalic = nullptr;
-         fontDoubleWidth = nullptr;
-      }
+      // A fallback font having a glyph for cp; may return nullptr
+      Font* getFallback (uint32_t cp);
 
    private:
       uint16_t px = 0; // glyph width in pixels
       uint16_t py = 0; // glyph height in pixels
+      uint16_t baseline = 0;
       float ulMetrics [8];
       std::unique_ptr <Font> fontRegular = nullptr;
       std::unique_ptr <Font> fontBold = nullptr;
       std::unique_ptr <Font> fontItalic = nullptr;
       std::unique_ptr <Font> fontBoldItalic = nullptr;
       std::unique_ptr <Font> fontDoubleWidth = nullptr;
+
+      // fallback font state
+      bool emojiLookupDone = false;
+      Font* fontEmoji = nullptr;
+      void* fcFallbackSet = nullptr; // FcFontSet*, sorted by preference
+      bool fcFallbackInit = false;
+      std::map <std::string, std::unique_ptr <Font>> fallbackFonts;
+      std::map <uint32_t, Font*> fallbackByCp;
+
+      Font* loadFallback (const std::string& file, int index);
+      std::unique_ptr <Font> loadVariant (const std::string& file,
+                                          const char* variant);
    };
 
 } // namespace zutty

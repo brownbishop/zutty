@@ -84,6 +84,12 @@ def configure(cfg):
     cfg.check_cfg(package='xmu', args=['--cflags', '--libs'],
                   uselib_store='XMU')
 
+    cfg.check_cfg(package='harfbuzz', args=['--cflags', '--libs'],
+                  uselib_store='HB')
+
+    cfg.check_cfg(package='fontconfig', args=['--cflags', '--libs'],
+                  uselib_store='FC')
+
     cfg.check_cxx(header_name='EGL/egl.h')
     cfg.check_cxx(header_name='GLES3/gl31.h')
     cfg.check_cxx(lib='EGL', uselib_store='EGL')
