@@ -74,6 +74,11 @@ namespace
 
 namespace zutty
 {
+   // Definitions of ODR-used static constexpr members (required in C++14)
+   constexpr int SixelDecoder::Max_Color_Registers;
+   constexpr uint32_t SixelDecoder::Max_Width;
+   constexpr uint32_t SixelDecoder::Max_Height;
+
    void
    SixelDecoder::begin (int p1, int p2)
    {

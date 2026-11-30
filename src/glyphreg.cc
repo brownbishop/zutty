@@ -15,6 +15,10 @@
 
 namespace zutty
 {
+   // Definitions of ODR-used static constexpr members (required in C++14)
+   constexpr uint32_t GlyphRegistry::First_Id;
+   constexpr uint32_t GlyphRegistry::Max_Id;
+
    GlyphRegistry&
    GlyphRegistry::instance ()
    {
