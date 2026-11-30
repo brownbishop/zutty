@@ -15,8 +15,27 @@
 
 #include <X11/Xmu/Atoms.h>
 
+namespace
+{
+   bool haveTrappedError = false;
+   XErrorEvent trappedError;
+
+   int
+   trapError (Display* dpy, XErrorEvent* ev)
+   {
+      if (!haveTrappedError)
+      {
+         trappedError = *ev;
+         haveTrappedError = true;
+      }
+      return 0;
+   }
+}
+
 namespace zutty
 {
+   constexpr const int SelectionManager::Timeout_Ms;
+
    SelectionManager::SelectionManager (Display* dpy_, Window win_)
       : dpy (dpy_)
       , win (win_)
@@ -27,6 +46,7 @@ namespace zutty
       , target (XA_UTF8_STRING (dpy))
       , targets (XA_TARGETS (dpy))
       , timestamp (XA_TIMESTAMP (dpy))
+      , timestampProp (XInternAtom (dpy, "_ZUTTY_TIMESTAMP", False))
       , chunkSize (XExtendedMaxRequestSize (dpy)
                    ? XExtendedMaxRequestSize (dpy) >> 2
                    : XMaxRequestSize (dpy) >> 2)
@@ -54,6 +74,7 @@ namespace zutty
       cx.pasteCallback = cb;
       XConvertSelection (dpy, selection, target, prop, win, time);
       cx.state = State::WaitingForSelNotify;
+      setDeadline (cx);
    }
 
    bool
@@ -62,11 +83,15 @@ namespace zutty
    {
       Context& cx = ctx [selection];
 
-      XSetSelectionOwner(dpy, selection, win, time);
+      // N.B.: A non-zero acquisition time marks the selection as owned
+      // (and is reported to requestors of TIMESTAMP).
+      const Time acqTime = time != CurrentTime ? time : getServerTime ();
+
+      XSetSelectionOwner(dpy, selection, win, acqTime);
       if (XGetSelectionOwner (dpy, selection) == win)
       {
          cx.content = content_;
-         cx.acquired = time;
+         cx.acquired = acqTime;
       }
       else
       {
@@ -84,6 +109,131 @@ namespace zutty
          return false;
 
       return setSelection (dest, time, cx.content);
+   }
+
+   std::string
+   SelectionManager::atomName (Atom atom) const
+   {
+      // N.B.: Atoms received in events cannot be trusted, since any client
+      // can send us events. Asking the server for the name of an invalid
+      // atom results in an X error, which makes us exit.
+      if (atom == None) return "None";
+      if (atom == primary) return "PRIMARY";
+      if (atom == clipboard) return "CLIPBOARD";
+      if (atom == incr) return "INCR";
+      if (atom == prop) return "_ZUTTY_SELECTION";
+      if (atom == target) return "UTF8_STRING";
+      if (atom == targets) return "TARGETS";
+      if (atom == timestamp) return "TIMESTAMP";
+      return "atom #" + std::to_string (atom);
+   }
+
+   // N.B.: Requests to windows of other clients might fail, as the window
+   // might be gone, and any client can send us events naming invalid
+   // windows or atoms. The resulting X errors (reported asynchronously,
+   // hence the syncs) must not reach the default handler, which exits.
+   void
+   SelectionManager::trapErrors ()
+   {
+      XSync (dpy, False);
+      haveTrappedError = false;
+      prevErrorHandler = XSetErrorHandler (trapError);
+   }
+
+   bool
+   SelectionManager::untrapErrors (const char* what)
+   {
+      XSync (dpy, False);
+      XSetErrorHandler (prevErrorHandler);
+      if (!haveTrappedError)
+         return true;
+
+      char text [256];
+      XGetErrorText (dpy, trappedError.error_code, text, sizeof (text));
+      logW << "X error while " << what << ": " << text << std::endl;
+      return false;
+   }
+
+   // Obtain the current server time via a zero-length append to a property
+   // on our window, as suggested by the ICCCM
+   Time
+   SelectionManager::getServerTime ()
+   {
+      XChangeProperty (dpy, win, timestampProp, XA_INTEGER, 32,
+                       PropModeAppend, nullptr, 0);
+      XEvent event;
+      XIfEvent (dpy, &event,
+                [] (Display*, XEvent* ev, XPointer arg) -> Bool
+                {
+                   auto self = reinterpret_cast <SelectionManager*> (arg);
+                   return ev->type == PropertyNotify &&
+                      ev->xproperty.window == self->win &&
+                      ev->xproperty.atom == self->timestampProp;
+                },
+                reinterpret_cast <XPointer> (this));
+      return event.xproperty.time;
+   }
+
+   void
+   SelectionManager::setDeadline (Context& cx)
+   {
+      cx.deadline = Clock::now () + std::chrono::milliseconds (Timeout_Ms);
+   }
+
+   int
+   SelectionManager::getTimeout () const
+   {
+      int timeout = -1;
+      const auto now = Clock::now ();
+      for (const auto& it: ctx)
+      {
+         const Context& cx = it.second;
+         if (cx.state == State::Idle)
+            continue;
+
+         using std::chrono::duration_cast;
+         using std::chrono::milliseconds;
+         // round up, so we do not wake up before the deadline
+         int ms = std::max (0L, (long) duration_cast <milliseconds> (
+                               cx.deadline - now + milliseconds (1)).count ());
+         if (timeout < 0 || ms < timeout)
+            timeout = ms;
+      }
+      return timeout;
+   }
+
+   void
+   SelectionManager::checkTimeouts ()
+   {
+      const auto now = Clock::now ();
+      for (auto& it: ctx)
+      {
+         Context& cx = it.second;
+         if (cx.state == State::Idle || now < cx.deadline)
+            continue;
+
+         switch (cx.state)
+         {
+         case State::WaitingForSelNotify:
+         case State::ReadingIncr:
+            logW << "Timeout waiting for content of selection "
+                 << atomName (it.first) << std::endl;
+            XDeleteProperty (dpy, win, prop);
+            cx.incoming.clear ();
+            cx.state = State::Idle;
+            cx.pasteCallback (false, "");
+            break;
+         case State::WaitingForIncrAck:
+            // N.B.: Do not touch the requestor window; it might be gone.
+            logW << "Timeout waiting for requestor of selection "
+                 << atomName (it.first) << std::endl;
+            cx.state = State::Idle;
+            std::string ().swap (cx.outgoing);
+            break;
+         case State::Idle:
+            break;
+         }
+      }
    }
 
    void
@@ -127,14 +277,16 @@ namespace zutty
       cx.incoming.resize (pos + len);
       memcpy (cx.incoming.data () + pos, buffer, len);
       XFree (buffer);
+      setDeadline (cx);
    }
 
    void
    SelectionManager::handleOutboundIncr (Context& cx)
    {
       // Send next chunk of ongoing INCR transfer
-      size_t len = std::min (chunkSize, cx.content.length () - cx.cliPos);
+      size_t len = std::min (chunkSize, cx.outgoing.length () - cx.cliPos);
 
+      trapErrors ();
       if (!len)
       {
          logT << "Signaling end of INCR transfer..." << std::endl;
@@ -144,20 +296,26 @@ namespace zutty
       else
       {
          logT << "Sending next INCR chunk..." << std::endl;
+         setDeadline (cx);
       }
 
       XChangeProperty (
          dpy, cx.cliWin, cx.cliProp, cx.cliTarget, 8, PropModeReplace,
-         (const unsigned char *) cx.content.data () + cx.cliPos, len);
-      XFlush (dpy);
+         (const unsigned char *) cx.outgoing.data () + cx.cliPos, len);
       cx.cliPos += len;
+
+      if (!untrapErrors ("sending selection data"))
+         cx.state = State::Idle;
+
+      if (cx.state == State::Idle)
+         std::string ().swap (cx.outgoing);
    }
 
    void
    SelectionManager::onPropertyNotify (XPropertyEvent& event)
    {
       logT << "onPropertyNotify"
-           << " on '" << XGetAtomName (dpy, event.atom) << "' "
+           << " on '" << atomName (event.atom) << "' "
            << (event.state == PropertyNewValue ? "(NewValue)" : "(Delete)")
            << std::endl;
 
@@ -189,13 +347,13 @@ namespace zutty
    void
    SelectionManager::onSelectionClear (XSelectionClearEvent& event)
    {
-      logT << "onSelectionClear for " << XGetAtomName (dpy, event.selection)
+      logT << "onSelectionClear for " << atomName (event.selection)
            << std::endl;
 
       if (ctx.find (event.selection) == ctx.end ())
       {
          logE << "No selection state for "
-              << XGetAtomName (dpy, event.selection) << std::endl;
+              << atomName (event.selection) << std::endl;
          return;
       }
 
@@ -206,13 +364,13 @@ namespace zutty
    void
    SelectionManager::onSelectionNotify (XSelectionEvent& event)
    {
-      logT << "onSelectionNotify for " << XGetAtomName (dpy, event.selection)
+      logT << "onSelectionNotify for " << atomName (event.selection)
            << std::endl;
 
       if (ctx.find (event.selection) == ctx.end ())
       {
          logE << "No selection state for "
-              << XGetAtomName (dpy, event.selection) << std::endl;
+              << atomName (event.selection) << std::endl;
          return;
       }
 
@@ -249,6 +407,7 @@ namespace zutty
          XDeleteProperty (dpy, win, prop);
          XFlush (dpy);
          cx.state = State::ReadingIncr;
+         setDeadline (cx);
          return;
       }
 
@@ -277,13 +436,13 @@ namespace zutty
    void
    SelectionManager::onSelectionRequest (XSelectionRequestEvent& event)
    {
-      logT << "onSelectionRequest for " << XGetAtomName (dpy, event.selection)
+      logT << "onSelectionRequest for " << atomName (event.selection)
            << std::endl;
 
       if (ctx.find (event.selection) == ctx.end ())
       {
          logE << "No selection state for "
-              << XGetAtomName (dpy, event.selection) << std::endl;
+              << atomName (event.selection) << std::endl;
          return;
       }
 
@@ -299,8 +458,17 @@ namespace zutty
       if (! cx.acquired)
       {
          logW << "Ignoring selection request for "
-              << XGetAtomName (dpy, event.selection)
+              << atomName (event.selection)
               << " that we do not own."
+              << std::endl;
+         return;
+      }
+
+      // N.B.: We never request our own selections; answering such a request
+      // (any client can send one) would change the event mask of our window.
+      if (event.requestor == win)
+      {
+         logW << "Ignoring selection request naming our own window"
               << std::endl;
          return;
       }
@@ -309,6 +477,7 @@ namespace zutty
       cx.cliProp = event.property;
       cx.cliPos = 0;
 
+      trapErrors ();
       if (event.target == targets) // response to TARGETS request
       {
          Atom types [3] = { targets, timestamp, target };
@@ -329,6 +498,8 @@ namespace zutty
          XSelectInput (dpy, cx.cliWin, PropertyChangeMask);
          cx.state = State::WaitingForIncrAck;
          cx.cliTarget = event.target;
+         cx.outgoing = cx.content;
+         setDeadline (cx);
       }
       else // normal response (send all data)
       {
@@ -350,7 +521,12 @@ namespace zutty
          res.xselection.target = event.target;
          res.xselection.time = event.time;
          XSendEvent (dpy, event.requestor, 0, 0, &res);
-         XFlush (dpy);
+      }
+
+      if (!untrapErrors ("answering selection request"))
+      {
+         cx.state = State::Idle;
+         std::string ().swap (cx.outgoing);
       }
    }
 

@@ -26,6 +26,7 @@
 #include "wm_icons.h"
 
 #include <cassert>
+#include <fcntl.h>
 #include <langinfo.h>
 #include <memory>
 #include <poll.h>
@@ -37,6 +38,8 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
 
 using zutty::Fontpack;
 using zutty::MouseTrackingState;
@@ -302,7 +305,8 @@ resolveShell (char* progPath)
    }
 
    // go through PATH and try to resolve our program
-   char* PATH = strdup (getenv ("PATH"));
+   const char* envPATH = getenv ("PATH");
+   char* PATH = envPATH ? strdup (envPATH) : nullptr;
    if (PATH)
    {
       char testPath [PATH_MAX+1];
@@ -332,7 +336,7 @@ resolveShell (char* progPath)
 
    // obtain user's shell from /etc/passwd
    auto pwent = getpwuid (getuid ());
-   SHELL = pwent->pw_shell;
+   SHELL = pwent ? pwent->pw_shell : nullptr;
    if (SHELL && stat (SHELL, &statbuf) == 0 && (statbuf.st_mode & S_IXOTH))
    {
       strncpy (progPath, SHELL, PATH_MAX-1);
@@ -386,20 +390,43 @@ setArgv0 (char* argv0)
    }
 }
 
+static pid_t shellPid = 0;
+static volatile sig_atomic_t shellExited = 0;
+static sigset_t origSigMask;
+
 static void
 sighandler (int sig, siginfo_t* info, void* ucontext)
 {
    if (sig == SIGCHLD)
    {
-      waitpid (info->si_pid, nullptr, 0);
+      // N.B.: Must not block: anyone can send us SIGCHLD (e.g., via kill),
+      // with si_pid naming a process that has not exited.
+      int savedErrno = errno;
+      pid_t pid;
+      while ((pid = waitpid (-1, nullptr, WNOHANG)) > 0)
+         if (pid == shellPid)
+            shellExited = 1;
+      errno = savedErrno;
    }
 }
 
 static void
 setupSignals ()
 {
-   // The SIGCHLD handler is required to detect that the child process
-   // has quit; its handler ensures we won't create zombies.
+   // N.B.: SIGCHLD is kept blocked except while waiting in ppoll () within
+   // the event loop, so its arrival reliably interrupts the wait. Do this
+   // before any threads are created, so they inherit the mask and the signal
+   // can only be delivered to the main thread.
+   {
+      sigset_t mask;
+      sigemptyset (&mask);
+      sigaddset (&mask, SIGCHLD);
+      if (sigprocmask (SIG_BLOCK, &mask, &origSigMask) < 0)
+         SYS_ERROR ("can't block SIGCHLD: sigprocmask()");
+   }
+
+   // The SIGCHLD handler detects that the shell has exited, and reaps
+   // children so we won't create zombies.
    {
       struct sigaction sa {};
       sa.sa_sigaction = sighandler;
@@ -421,6 +448,14 @@ setupSignals ()
       if (sigaction (SIGQUIT, &sa, nullptr) < 0)
          SYS_ERROR ("can't reset SIGQUIT handler to SIG_DFL: sigaction()");
    }
+}
+
+static void
+setCloseOnExecFrom (int firstFd)
+{
+   const long maxFd = sysconf (_SC_OPEN_MAX);
+   for (long fd = firstFd; fd < maxFd; ++fd)
+      fcntl (fd, F_SETFD, FD_CLOEXEC);
 }
 
 static int
@@ -445,11 +480,17 @@ startShell (const char* execPath, const char* const argv[])
       if (setenv ("COLORTERM", "truecolor", 1) < 0)
          SYS_ERROR ("setenv COLORTERM");
 
+      setCloseOnExecFrom (STDERR_FILENO + 1);
+
+      if (sigprocmask (SIG_SETMASK, &origSigMask, nullptr) < 0)
+         SYS_ERROR ("can't restore signal mask: sigprocmask()");
+
       if (execvp (execPath, (char * const *) argv) < 0)
          SYS_ERROR ("execvp of ", execPath);
    }
    else // parent:
    {
+      shellPid = pid;
       logT << "Shell subprocess started, pid: " << pid << std::endl;
    }
 
@@ -482,26 +523,26 @@ onKeyPress (XEvent& event, XIC& xic, int ptyFd)
    using Key = VtKey;
    XKeyEvent& xkevt = event.xkey;
 
-   KeySym ks;
-   char buffer [16];
-   const int avail = sizeof (buffer) - 1;
+   KeySym ks = NoSymbol;
+   std::vector <char> buffer (16);
    int nbytes = 0;
 
    if (xic)
    {
       Status status;
-      nbytes = XmbLookupString (xic, &xkevt, buffer, avail, &ks, &status);
-      if (status == XBufferOverflow) {
-         logE << "KeyPress event: buffer size " << sizeof (buffer)
-              << " is too small for XmbLookupString, would have needed "
-              << " a buffer with " << nbytes + 1 << " bytes."
-              << std::endl;
-         return true;
+      nbytes = XmbLookupString (xic, &xkevt, buffer.data (),
+                                buffer.size () - 1, &ks, &status);
+      if (status == XBufferOverflow)
+      {
+         buffer.resize (nbytes + 1);
+         nbytes = XmbLookupString (xic, &xkevt, buffer.data (),
+                                   buffer.size () - 1, &ks, &status);
       }
    }
    else
    {
-      nbytes = XLookupString (&xkevt, buffer, avail, &ks, nullptr);
+      nbytes = XLookupString (&xkevt, buffer.data (), buffer.size () - 1,
+                              &ks, nullptr);
    }
    buffer [nbytes] = '\0';
 
@@ -712,10 +753,10 @@ onKeyPress (XEvent& event, XIC& xic, int ptyFd)
    default:
       if (nbytes > 1)
       {
-         if (vt->writePty (buffer, true) < nbytes)
+         if (vt->writePty (buffer.data (), true) < nbytes)
             return true;
       }
-      else
+      else if (nbytes == 1)
       {
          if (vt->writePty (buffer [0], mod, true) < 1)
             return true;
@@ -785,10 +826,14 @@ mouseProtoSend (MouseTrackingEnc enc, int eventType, unsigned int modstate,
    switch (enc)
    {
    case MouseTrackingEnc::Default:
+      cx = std::min (cx, 255 - 32);
+      cy = std::min (cy, 255 - 32);
       oss << "\e[M" << (char)(32 + cb) << (char)(32 + cx) << (char)(32 + cy);
       vt->writePty (oss.str ().c_str ());
       break;
    case MouseTrackingEnc::UTF8:
+      cx = std::min (cx, 2047 - 32);
+      cy = std::min (cy, 2047 - 32);
       oss << "\e[M";
       using zutty::Utf8Encoder;
       Utf8Encoder::pushUnicode (32 + cb, [&] (char ch) { oss << ch; });
@@ -811,8 +856,13 @@ mouseProtoSend (MouseTrackingEnc enc, int eventType, unsigned int modstate,
 static inline void
 mouseProtoConvCoords (int px, int py, uint16_t& out_cx, uint16_t& out_cy)
 {
-   out_cx = std::max (0, (px - opts.border - 1) / fontpk->getPx ()) + 1;
-   out_cy = std::max (0, (py - opts.border - 1) / fontpk->getPy ()) + 1;
+   // N.B.: While dragging, the pointer might be outside the window
+   const int gx = fontpk->getPx ();
+   const int gy = fontpk->getPy ();
+   const int nCols = std::max (1, (sizeHints.width - 2 * opts.border) / gx);
+   const int nRows = std::max (1, (sizeHints.height - 2 * opts.border) / gy);
+   out_cx = std::min (nCols, std::max (0, (px - opts.border - 1) / gx) + 1);
+   out_cy = std::min (nRows, std::max (0, (py - opts.border - 1) / gy) + 1);
 }
 
 static inline void
@@ -1025,6 +1075,10 @@ x11Event (XEvent& event, XIC& xic, int ptyFd, bool& destroyed, bool& holdPtyIn)
       break;
    case DestroyNotify:
       logT << "DestroyNotify" << std::endl;
+      // N.B.: Any client can send us (synthetic) events
+      if (event.xdestroywindow.send_event ||
+          event.xdestroywindow.window != xWindow)
+         break;
       destroyed = true;
       return true;
    case KeyPress:
@@ -1085,6 +1139,16 @@ x11Event (XEvent& event, XIC& xic, int ptyFd, bool& destroyed, bool& holdPtyIn)
    return false;
 }
 
+static void
+drainPty (int ptyFd)
+{
+   struct pollfd pfd = {ptyFd, POLLIN, 0};
+   Renderer::FrameLock lk (*renderer);
+   while (poll (&pfd, 1, 0) > 0 && (pfd.revents & POLLIN))
+      if (vt->readPty ())
+         break;
+}
+
 static bool
 eventLoop (XIC& xic, int ptyFd)
 {
@@ -1097,17 +1161,43 @@ eventLoop (XIC& xic, int ptyFd)
       {x11Fd, POLLIN, 0},
    };
 
+   sigset_t waitMask = origSigMask;
+   sigdelset (&waitMask, SIGCHLD);
+
    bool holdPtyIn = false;
    while (1)
    {
       pollset [0].fd = holdPtyIn ? -ptyFd : ptyFd;
-      if (poll (pollset, 2, -1) < 0)
+      pollset [0].events = POLLIN | (vt->hasPendingWrite () ? POLLOUT : 0);
+
+      int timeoutMs = selMgr->getTimeout ();
+      struct timespec timeout = {timeoutMs / 1000,
+                                 (timeoutMs % 1000) * 1000000L};
+      int rc = ppoll (pollset, 2, timeoutMs < 0 ? nullptr : &timeout,
+                      &waitMask);
+
+      // N.B.: The shell's exit ends the session even if other processes
+      // (e.g., daemons started from it) still hold the pty open, so we
+      // never see EOF on it.
+      if (shellExited)
+      {
+         drainPty (ptyFd);
+         return false;
+      }
+
+      if (rc < 0)
       {
          if (errno == EINTR)
             continue;
          else
             return false;
       }
+
+      if (pollset [0].revents & POLLOUT)
+         if (vt->flushPty ())
+            return false;
+
+      Renderer::FrameLock lk (*renderer);
 
       if (pollset [0].revents & (POLLIN | POLLHUP))
          if (vt->readPty ())
@@ -1123,7 +1213,30 @@ eventLoop (XIC& xic, int ptyFd)
             if (x11Event (event, xic, ptyFd, destroyed, holdPtyIn))
                return destroyed;
          }
+
+      selMgr->checkTimeouts ();
    }
+}
+
+static void
+querySelection (const std::vector <Atom>& targets, size_t idx)
+{
+   if (idx >= targets.size ())
+      return;
+
+   selMgr->getSelection (
+      targets [idx], lastX11EventTime,
+      [targets, idx] (bool success, const std::string& content)
+      {
+         if (success)
+         {
+            std::ostringstream oss;
+            oss << "\e]52;;" << zutty::base64::encode (content) << "\e\\";
+            vt->writePty (oss.str ().c_str ());
+         }
+         else
+            querySelection (targets, idx + 1);
+      });
 }
 
 static void
@@ -1172,26 +1285,11 @@ handleOsc (int cmd, const std::string& arg)
 
       if (pd == "?")
       {
-         // Iterate through targets via callback in continuation-passing style
-         auto it = targets.begin ();
-         auto iend = targets.end ();
-         SelectionManager::PasteCallbackFn getSelectionCb =
-            [&] (bool success, const std::string& content)
-            {
-               if (success)
-               {
-                  std::ostringstream oss;
-                  oss << "\e]52;;" << zutty::base64::encode (content) << "\e\\";
-                  vt->writePty (oss.str ().c_str ());
-               }
-               else if (++it != iend)
-               {
-                  selMgr->getSelection (*it, lastX11EventTime,
-                                        std::move (getSelectionCb));
-               }
-            };
-         if (it != iend)
-            selMgr->getSelection (*it, lastX11EventTime, std::move (getSelectionCb));
+         if (opts.osc52Read)
+            querySelection (targets, 0);
+         else
+            logI << "OSC 52: selection query ignored (osc52Read is false)"
+                 << std::endl;
       }
       else
       {
@@ -1304,6 +1402,16 @@ main (int argc, char* argv[])
    char* imvalret;
    int i;
 
+   // Make sure we have fds 0 to 2 open even if started without them
+   for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; ++fd)
+   {
+      if (fcntl (fd, F_GETFD) < 0 && errno == EBADF &&
+          open ("/dev/null", O_RDWR) != fd)
+         return -1;
+   }
+
+   setupSignals ();
+
    {
       const char* loc;
       bool warn = false;
@@ -1334,7 +1442,15 @@ main (int argc, char* argv[])
    XSetErrorHandler(handleXError);
    XSetIOErrorHandler(handleXIOError);
 
-   opts.initialize (&argc, argv);
+   try
+   {
+      opts.initialize (&argc, argv);
+   }
+   catch (const std::exception& e)
+   {
+      std::cout << "Error: " << e.what () << std::endl;
+      return -1;
+   }
    if (!opts.display)
    {
       opts.handlePrintOpts ();
@@ -1431,8 +1547,16 @@ main (int argc, char* argv[])
       }
    }
 
-   fontpk = std::make_unique <Fontpack> (opts.fontpath, opts.fontname,
-                                         opts.dwfontname);
+   try
+   {
+      fontpk = std::make_unique <Fontpack> (opts.fontpath, opts.fontname,
+                                            opts.dwfontname);
+   }
+   catch (const std::exception& e)
+   {
+      std::cout << "Error: " << e.what () << std::endl;
+      return -1;
+   }
 
    int winWidth = 2 * opts.border + opts.nCols * fontpk->getPx ();
    int winHeight = 2 * opts.border + opts.nRows * fontpk->getPy ();
@@ -1479,7 +1603,6 @@ main (int argc, char* argv[])
       },
       fontpk.get ());
 
-   setupSignals ();
    int ptyFd = startShell (progPath, shArgv);
    vt = std::make_unique <Vterm> (fontpk->getPx (), fontpk->getPy (),
                                   winWidth, winHeight, ptyFd);
@@ -1489,7 +1612,10 @@ main (int argc, char* argv[])
    vt->setBellHandler ([] () { handleBell (); });
 
    // We might not get a ConfigureNotify event when the window first appears:
-   vt->resize (winWidth, winHeight);
+   {
+      Renderer::FrameLock lk (*renderer);
+      vt->resize (winWidth, winHeight);
+   }
 
    bool destroyed = eventLoop (xic, ptyFd);
 

@@ -146,6 +146,14 @@ terminal encodes keypresses to the program running inside it, see the
 | Control+Shift+V                                       | Paste the current content of the clipboard selection into the terminal.                                                                                                                                                   |
 |-------------------------------------------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 
+If the program running in the terminal has enabled bracketed paste
+mode (as many shells and editors do), pasted content is wrapped in
+special delimiting sequences so that the program can tell it apart
+from typed input. In this mode, any ESC characters are removed from
+the pasted content, so that it cannot prematurely end the paste and
+have the rest of it interpreted as typed input (e.g., commands to
+execute).
+
 ** Environment variables
 
 Zutty sets or alters the below environment variables in the process
@@ -203,14 +211,14 @@ To view the list of options, issue =zutty -h= (short for =-help=):
 : Options:
 :   -altScroll    Alternate scroll mode
 :   -autoCopy     Sync primary to clipboard
-:   -bg           Background color (default: #000)
+:   -bg           Background color (default: #000000)
 :   -boldColors   Enable bright for bold
 :   -border       Border width in pixels (default: 2)
 :   -cr           Cursor color
 :   -display      Display to connect to
 :   -dwfont       Double-width font to use (default: 18x18ja)
 :   -emojifont    Colour emoji font (fontconfig pattern) (default: emoji)
-:   -fg           Foreground color (default: #fff)
+:   -fg           Foreground color (default: #ffffff)
 :   -font         Font to use (default: 9x18)
 :   -fontsize     Font size (default: 16)
 :   -fontpath     Font search path (default: /usr/share/fonts)
@@ -338,6 +346,12 @@ this will balloon to 10 MiB with 10,000 lines of scrollback.
 Adjusting the column width will have a similar (proportional) effect;
 50,000 lines at a width of 120 columns will consume a whopping 70 MiB!
 
+Lines scrolling off the top of the screen are saved to the history.
+As in xterm, this includes lines scrolling out of a scrolling region
+(as set by a program via DECSTBM) that starts at the top of the
+screen, e.g., above a status line kept at the bottom. Lines scrolling
+out of any other scrolling region are not saved.
+
 Note that the alternate screen buffer does not have scrollback; this
 is by design and in conformance with the relevant specs (but see
 =-altScroll= for enabling synthetic up- and down-arrow key events).
@@ -385,17 +399,22 @@ work with whatever final window size it gets. Setting this will in no
 way interfere with your ability to resize Zutty once it is up and
 running.
 
-:   -bg           Background color (default: #000)
-:   -fg           Foreground color (default: #fff)
+:   -bg           Background color (default: #000000)
+:   -fg           Foreground color (default: #ffffff)
 :   -cr           Cursor color
 
-These options accept a hexadecimal RGB or RRGGBB color specification,
-similar to how you can define a color in many other places, e.g., CSS.
-The leading =#= is optional (supported mainly to provide compatibility
-with established conventions); take care to protect it from the shell
-when passing it on the command line. Both lower- and uppercase
-hexadecimal digits (a-f, A-F) are accepted, but note that names (e.g.,
-=red= instead of =#f00=) are /not/ supported.
+These options accept any color specification understood by the X
+server, the same as =xterm= and other X programs do: color names
+(e.g., =red= or =gray50=), =rgb:RR/GG/BB= style specifications, and
+the hexadecimal forms =#RGB=, =#RRGGBB=, =#RRRGGGBBB= and
+=#RRRRGGGGBBBB=. The leading =#= may be omitted from the hexadecimal
+forms; otherwise, take care to protect it from the shell when passing
+it on the command line. These rules apply to all colors configured via
+Zutty's options and resources, including =color0= to =color15=.
+
+Note that the digits of a hexadecimal specification are taken as the
+most significant bits of each channel, so =#fff= is not quite white,
+but equivalent to =#f0f0f0=. Use =#ffffff= (or =white=) instead.
 
 If not explicitly set, the cursor color defaults to the foreground
 color. In case the cursor is placed on a cell with a background color
@@ -820,6 +839,10 @@ result will look like this:
 :   bellIsAudible     Invoke audible bell (XBell) on ^G (default: true)
 :   bellIsUrgent      Signal bell to WM as Urgency Hint (default: false)
 :   modifyOtherKeys   Key modifier encoding level; 0..2 (default: 1)
+:   osc52Read         Allow reading selections via OSC 52 (default: false)
+:   background        Background color (if bg unset)
+:   foreground        Foreground color (if fg unset)
+:   cursorColor       Cursor color (if cr unset)
 :   color0            Palette color 0 (default: #000000)
 :   color1            Palette color 1 (default: #cd0000)
 :   ...
@@ -925,6 +948,39 @@ whether characters missing from the configured fonts are looked up in
 other installed fonts via fontconfig (including a colour emoji font,
 see =-emojifont=). Set it to =false= to only ever use the configured
 fonts.
+
+*** osc52Read
+
+Programs running in the terminal can set and query the content of the
+X selections (primary and clipboard) via the OSC 52 control sequence.
+The resource =osc52Read= is a boolean controlling whether queries are
+answered. The default value is false (disabled). Setting the selection
+via OSC 52 is always possible.
+
+Queries are disabled by default, because any program writing to the
+terminal could otherwise read the selections without user interaction,
+including programs on remote hosts reached via ssh, or text files
+being displayed. The selections might contain sensitive data, such as
+passwords copied from a password manager. Enable this only if you rely
+on it (e.g., to paste via OSC 52 in a terminal multiplexer or editor
+running on a remote host).
+
+*** Default colors
+
+The resources =background=, =foreground= and =cursorColor= are
+fallbacks for the options =bg=, =fg= and =cr=, respectively. These
+resource names are commonly recognized by other programs (e.g.,
+=xterm=, =urxvt=), so a single set of entries in =~/.Xresources=
+without a program name can configure them all, Zutty included:
+
+: *background:                   #1c1b19
+: *foreground:                   #fce8c3
+: *cursorColor:                  #fbb829
+
+The fallbacks are only used if the respective option is not
+configured via the command line or Xrdb. For example, =*fg= will take
+precedence over =Zutty.foreground=, regardless of the latter being
+more specific.
 
 *** Base palette colors
 

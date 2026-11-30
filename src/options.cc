@@ -78,9 +78,44 @@ namespace
          return rv;
       } ();
 
+   struct AliasDesc
+   {
+      const char* option;
+      const char* alias;
+   };
+
+   // Resources commonly used by other programs, taken as fallbacks
+   const std::vector <AliasDesc> aliasTable =
+   {
+      {"bg", "background"},
+      {"cr", "cursorColor"},
+      {"fg", "foreground"},
+   };
+
+   const char*
+   getXDefault (const char* name, const char** outName = nullptr)
+   {
+      if (!dpy)
+         return nullptr;
+      const char* xDefault = XGetDefault (dpy, opts.name, name);
+      if (xDefault)
+         return xDefault;
+      for (const auto& a: aliasTable)
+      {
+         if (strcmp (a.option, name) == 0)
+         {
+            xDefault = XGetDefault (dpy, opts.name, a.alias);
+            if (xDefault && outName)
+               *outName = a.alias;
+            return xDefault;
+         }
+      }
+      return nullptr;
+   }
+
    const char*
    get (const char* name, const char* fallback = nullptr,
-        OptionSource* src = nullptr)
+        OptionSource* src = nullptr, const char** outName = nullptr)
    {
       XrmValue xrmValue;
       char* xrmType;
@@ -96,7 +131,7 @@ namespace
 
       if (XrmGetResource (xrmOptionsDb, buf, opts.name, &xrmType, &xrmValue))
          return withSource (OptionSource::CmdLine, xrmValue.addr);
-      const char* xDefault = dpy ? XGetDefault (dpy, opts.name, name) : nullptr;
+      const char* xDefault = getXDefault (name, outName);
       if (xDefault)
          return withSource (OptionSource::ResourceCfg, xDefault);
       else
@@ -173,47 +208,21 @@ namespace
       outRows = rows;
    }
 
-   uint8_t
-   convHexDigit (const char* name, const char ch)
-   {
-      if (ch >= '0' && ch <= '9')
-         return ch - '0';
-
-      if (ch >= 'a' && ch <= 'f')
-         return ch - 'a' + 10;
-
-      if (ch >= 'A' && ch <= 'F')
-         return ch - 'A' + 10;
-
-      throw std::runtime_error (std::string ("-") + name +
-                                ": illegal hex digit '" + ch +
-                                "'; expected hex RGB color");
-   }
-
    void
    convColor (const char* name, const char* opt, zutty::Color& outColor)
    {
-      const char* val = (opt [0] == '#') ? opt + 1 : opt;
-      switch (strlen (val))
-      {
-      case 3:
-         // N.B.: 17 == (1 << 4) + 1
-         outColor.red = 17 * convHexDigit (name, val [0]);
-         outColor.green =  17 * convHexDigit (name, val [1]);
-         outColor.blue = 17 * convHexDigit (name, val [2]);
-         break;
-      case 6:
-         outColor.red =
-            (convHexDigit (name, val [0]) << 4) + convHexDigit (name, val [1]);
-         outColor.green =
-            (convHexDigit (name, val [2]) << 4) + convHexDigit (name, val [3]);
-         outColor.blue =
-            (convHexDigit (name, val [4]) << 4) + convHexDigit (name, val [5]);
-         break;
-      default:
+      const Colormap cmap = DefaultColormap (dpy, DefaultScreen (dpy));
+      XColor xc;
+      bool ok = XParseColor (dpy, cmap, opt, &xc);
+      if (!ok && opt [0] != '#')
+         ok = XParseColor (dpy, cmap, (std::string ("#") + opt).c_str (), &xc);
+      if (!ok)
          throw std::runtime_error (std::string ("-") + name +
-                                   ": expected hex RGB color");
-      }
+                                   ": invalid color specification '" +
+                                   opt + "'");
+      outColor.red = xc.red >> 8;
+      outColor.green = xc.green >> 8;
+      outColor.blue = xc.blue >> 8;
    }
 
 } // namespace
@@ -260,11 +269,12 @@ namespace zutty
    void
    Options::getColor (const char* name, zutty::Color& outColor)
    {
-      const char* opt = get (name);
+      const char* srcName = name;
+      const char* opt = get (name, nullptr, nullptr, &srcName);
       if (!opt)
          throw std::runtime_error (std::string ("-") + name +
                                    ": missing value");
-      convColor (name, opt, outColor);
+      convColor (srcName, opt, outColor);
    }
 
    int
@@ -330,6 +340,8 @@ namespace zutty
             getColor ("cr", cr);
          else
             cr = fg;
+         for (int i = 0; i < 16; ++i)
+            getColor (("color" + std::to_string (i)).c_str (), palette16 [i]);
          altScrollMode = getBool ("altScroll");
          altSendsEscape = getBool ("altSendsEscape");
          autoCopyMode = getBool ("autoCopy");
@@ -337,6 +349,7 @@ namespace zutty
          bellIsUrgent = getBool ("bellIsUrgent");
          boldColors = getBool ("boldColors");
          login = getBool ("login");
+         osc52Read = getBool ("osc52Read");
          showWraps = getBool ("showWraps");
          quiet = getBool ("quiet");
          verbose = getBool ("verbose");
@@ -375,9 +388,7 @@ namespace zutty
       {
          std::cout << "  -" << std::left << std::setw (maxw + 3) << e.option;
          std::cout << e.helpDescr;
-         const char* xDefault = dpy
-                              ? XGetDefault (dpy, opts.name, e.option)
-                              : nullptr;
+         const char* xDefault = getXDefault (e.option);
          if (xDefault)
             std::cout << " (configured: " << xDefault << ")";
          else if (e.hardDefault && e.parseType != XrmoptionNoArg)

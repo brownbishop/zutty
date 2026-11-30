@@ -35,8 +35,11 @@ namespace zutty
       uint16_t viewOffset_ = std::min (viewOffset + count, (int)historyRows);
       int delta = viewOffset_ - viewOffset;
       cursor.posY += delta;
-      selection.br.y += delta;
-      selection.tl.y += delta;
+      if (!selection.null ())
+      {
+         selection.br.y += delta;
+         selection.tl.y += delta;
+      }
       viewOffset = viewOffset_;
       expose ();
    }
@@ -47,8 +50,11 @@ namespace zutty
       uint16_t viewOffset_ = std::max (0, viewOffset - count);
       int delta = viewOffset_ - viewOffset;
       cursor.posY += delta;
-      selection.br.y += delta;
-      selection.tl.y += delta;
+      if (!selection.null ())
+      {
+         selection.br.y += delta;
+         selection.tl.y += delta;
+      }
       viewOffset = viewOffset_;
       expose ();
    }
@@ -60,8 +66,11 @@ namespace zutty
          return;
 
       cursor.posY -= viewOffset;
-      selection.br.y -= viewOffset;
-      selection.tl.y -= viewOffset;
+      if (!selection.null ())
+      {
+         selection.br.y -= viewOffset;
+         selection.tl.y -= viewOffset;
+      }
       viewOffset = 0;
       expose ();
    }
@@ -69,14 +78,20 @@ namespace zutty
    inline void
    Frame::scrollUp (uint16_t count)
    {
+      const bool saveHistory = margins && marginTop == 0 && saveLines;
+      const uint16_t saveCount = std::min (count, marginBottom);
+
       vscrollSelection (-count);
       for (uint16_t k = 0; k < count; ++k)
       {
+         if (saveHistory && k < saveCount)
+            saveHistoryRow ();
          ++scrollHead;
          if (scrollHead == marginBottom)
             scrollHead = marginTop;
       }
-      historyRows = std::min (historyRows + count, (int)saveLines);
+      if (!margins)
+         historyRows = std::min (historyRows + count, (int)saveLines);
       damage.add (marginTop * nCols, marginBottom * nCols);
    }
 
@@ -91,7 +106,8 @@ namespace zutty
          else
             scrollHead = marginBottom - 1;
       }
-      historyRows = std::max (0, historyRows - count);
+      if (!margins)
+         historyRows = std::max (0, historyRows - count);
       damage.add (marginTop * nCols, marginBottom * nCols);
    }
 
@@ -199,13 +215,29 @@ namespace zutty
    inline void
    Frame::invalidateSelection (const Rect&& damage)
    {
-      if (selection.empty ())
+      if (selection.null ())
          return;
 
-      if (selection.br <= damage.tl || damage.br <= selection.tl)
+      // N.B.: Selections snapping to words or lines might be empty, so check
+      // the selected area as snapped.
+      const Rect sel = getSnappedSelection ();
+      if (sel.empty ())
+         return;
+
+      if (sel.br <= damage.tl || damage.br <= sel.tl)
          return;
 
       selection.clear ();
+   }
+
+   inline void
+   Frame::saveHistoryRow ()
+   {
+      uint32_t dstIx = (nRows + historyHead) * nCols;
+      copyCells (dstIx, scrollHead * nCols, nCols);
+      if (++historyHead == saveLines)
+         historyHead = 0;
+      historyRows = std::min (historyRows + 1, (int)saveLines);
    }
 
    inline void
@@ -217,7 +249,8 @@ namespace zutty
       int y1 = selection.tl.y + vertOffset;
       int y2 = selection.br.y + vertOffset;
 
-      if ((margins && y1 < marginTop) || y1 < -saveLines ||
+      if ((margins && y1 < marginTop && !(marginTop == 0 && saveLines)) ||
+          y1 < -saveLines ||
           y2 > marginBottom || (y2 == marginBottom && selection.br.x > 0))
       {
          selection.clear ();
@@ -233,8 +266,14 @@ namespace zutty
    {
       if (pY < 0)
       {
-         if (!margins)
-            pY += scrollHead;
+         if (margins)
+         {
+            pY += historyHead;
+            if (pY < 0)
+               pY += saveLines;
+            return nRows + pY;
+         }
+         pY += scrollHead;
          if (pY < 0)
             pY += nRows + saveLines;
          return pY;

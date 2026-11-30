@@ -54,14 +54,14 @@ namespace zutty
       // option       parseType implValue hardDefault helpDescr
       {"altScroll",   NoArg,    "true",    "false",   "Alternate scroll mode"},
       {"autoCopy",    NoArg,    "true",    "false",   "Sync primary to clipboard"},
-      {"bg",          SepArg,   nullptr,   "#000",    "Background color"},
+      {"bg",          SepArg,   nullptr,   "#000000", "Background color"},
       {"boldColors",  NoArg,    "true",    "true",    "Enable bright for bold"},
       {"border",      SepArg,   nullptr,   "2",       "Border width in pixels"},
       {"cr",          SepArg,   nullptr,   nullptr,   "Cursor color"},
       {"display",     SepArg,   nullptr,   nullptr,   "Display to connect to"},
       {"dwfont",      SepArg,   nullptr,   "18x18ja", "Double-width font to use"},
       {"emojifont",   SepArg,   nullptr,   "emoji",   "Colour emoji font (fontconfig pattern)"},
-      {"fg",          SepArg,   nullptr,   "#fff",    "Foreground color"},
+      {"fg",          SepArg,   nullptr,   "#ffffff", "Foreground color"},
       {"font",        SepArg,   nullptr,   "9x18",    "Font to use"},
       {"fontsize",    SepArg,   nullptr,   "16",      "Font size"},
       {"fontpath",    SepArg,   nullptr,   fontpath,  "Font search path"},
@@ -92,6 +92,10 @@ namespace zutty
       {"bellIsUrgent",      "false",       "Signal bell to WM as Urgency Hint"},
       {"fontFallback",      "true",        "Find fonts for missing glyphs via fontconfig"},
       {"modifyOtherKeys",   "1",           "Key modifier encoding level; 0..2"},
+      {"osc52Read",         "false",       "Allow reading selections via OSC 52"},
+      {"background",        nullptr,       "Background color (if bg unset)"},
+      {"foreground",        nullptr,       "Foreground color (if fg unset)"},
+      {"cursorColor",       nullptr,       "Cursor color (if cr unset)"},
       {"color0",            "#000000",     "Palette color 0"},
       {"color1",            "#cd0000",     "Palette color 1"},
       {"color2",            "#00cd00",     "Palette color 2"},
@@ -136,6 +140,7 @@ namespace zutty
       Color bg;
       Color cr;
       Color fg;
+      Color palette16 [16];
       bool altScrollMode;
       bool altSendsEscape;
       bool autoCopyMode;
@@ -145,6 +150,7 @@ namespace zutty
       bool fontFallback;
       bool glinfo;
       bool login;
+      bool osc52Read;
       bool showWraps;
       bool quiet;
       bool rv;
@@ -159,7 +165,7 @@ namespace zutty
       void printUsage () const;
       void printResources () const;
 
-      // getters for resources not automatically parsed by parse ()
+   private:
       bool getBool (const char* name, bool defaultValue = false);
       void getColor (const char* name, zutty::Color& outColor);
       int getInteger (const char* name, int min, int max);

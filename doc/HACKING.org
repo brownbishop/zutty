@@ -324,13 +324,20 @@ The list of correctness tests (automatically run in sequence by
 - =keys.sh=: Keyboard input handling (see [[./KEYS.org][Key mapping sequences]] for
   further documentation). Note: This test might fail if your computer
   is configured to use a non-US keyboard.
+- =margins.sh=: Top/bottom margins (scrolling region) and origin mode
 - =nonascii.sh=: Test displaying non-ascii (double-width and other
   exotic) characters, based on the Emacs 'hello' file
   (=M-x view-hello-file=)
+- =parser.sh=: Exercise VT parser behaviour in the face of error
+  conditions (illegal control sequences) and similar edge cases.
 - =scrollback.sh=: Scrollback (page history) support
+- =sgr.sh=: Text attributes set via SGR (Select Graphic Rendition),
+  including true color support and persistence across partial screen
+  updates
+- =tabs.sh=: Setting and clearing tabs; jumping to prev/next tab
+  position.
 - =title.sh=: Setting the window title from within the terminal via
   escape sequences
-- =truecolor.sh=: True color support
 - =utf8.sh=: UTF-8 support (based on the
   [[../test/UTF-8-test.txt][UTF-8 decoder capability and stress test]] by Markus Kuhn)
 - =vttest.sh=: VTTEST screens. Note: This suite depends on a specific
@@ -952,6 +959,18 @@ The initial status of the above layout is when =scrollHead= equals
 calling =unwrapCellStorage ()= will set up, and is done every time
 prior to the frame being resized, or the top/bottom margins adjusted.
 
+In this layout, area =(0)= is a ringbuffer of its own, holding the
+saved history. Its write pointer is =historyHead=, the offset (counted
+from =nRows=) of the row to be overwritten by the next saved row. The
+most recently saved row is just above it (wrapping around to the end
+of the buffer). If the scrolling region starts at the top of the
+screen (=marginTop= is zero), each row scrolling out of the region is
+copied to the row at =historyHead=, which is then advanced. As in
+xterm, this preserves the output of programs that keep a status line
+at the bottom of the screen. Rows scrolling out of any other scrolling
+region are discarded. Unwrapping the storage also resets =historyHead=
+to zero, putting the most recently saved row at the end of the buffer.
+
 *** Exercising scrollback -- defining what is visible
 
 Given the above defined memory layouts, it is easy to see how the
@@ -963,19 +982,35 @@ up to and including =saveLines= (display the top of history).
 Essentially, when copying frame data into the CharVdev for display,
 =viewOffset= has to be subtracted from the start of the frame
 (=scrollHead= in case of no margins, or 0 if there are margins),
-wrapping around the buffer limits as necessary. Then, the data has to
-be copied from that starting point in order, following the numbering
-of data sections =(0)= through =(4)=, until =nRows= rows have been
-copied.
+wrapping around the buffer limits as necessary. (With margins, history
+rows are taken from area =(0)=, counting backwards from
+=historyHead=.) Then, the data has to be copied from that starting
+point in order, following the numbering of data sections =(0)= through
+=(4)=, until =nRows= rows have been copied.
 
 ** Renderer
 
 The task of the Renderer is simple: run the rendering loop in a
 separate thread. This thread executes the CharVdev code, and is
 synchronized on frame updates published by the Vterm. On each update,
-a reference-counted copy of the Frame (using =std::shared_ptr=) is
-made. This ensures that the Frame is decoupled from the Vterm and the
-render thread can keep asynchronously working with it.
+a copy of the Frame is made. This copy is cheap, since the cell
+storage itself is not copied, only a reference-counted pointer to it
+(using =std::shared_ptr=). The Vterm keeps writing into the same cell
+storage while processing further input, so the render thread must not
+read it at the same time.
+
+This is ensured by the frame lock. The main thread holds it (via an
+instance of =Renderer::FrameLock=) while doing anything that might
+modify the frame, that is, while processing input from the pty or
+handling X events. The render thread waits for the lock to be free
+before taking the latest frame update and copying its cells (only the
+ones in view) into the CharVdev, which it then renders without holding
+the lock. If the render thread is waiting for the lock, the main
+thread lets it go first before taking the lock again, so that a
+continuous stream of input cannot hold off rendering. Anything that
+might wait for the GPU (such as mapping the CharVdev cell buffer) is
+done before waiting for the lock, so that the main thread is not held
+up by it.
 
 The rendering loop blocks on the GL program that does the actual
 drawing of the frame content (=CharVdev::draw ()=), and synchronizes

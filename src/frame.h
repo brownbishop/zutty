@@ -29,10 +29,10 @@ namespace zutty
              uint16_t saveLines_ = 0);
 
       void resize (uint16_t winPx_, uint16_t winPy_,
-                   uint16_t nCols_, uint16_t nRows_,
-                   uint16_t& marginTop_, uint16_t& marginBottom_);
+                   uint16_t nCols_, uint16_t nRows_);
 
       void dropScrollbackHistory ();
+      void getMargins (uint16_t& marginTop_, uint16_t& marginBottom_) const;
       void setMargins (uint16_t marginTop_, uint16_t marginBottom_);
       void resetMargins (uint16_t& marginTop_, uint16_t& marginBottom_);
 
@@ -100,6 +100,7 @@ namespace zutty
       uint16_t marginTop;    // current margin top (number of rows above)
       uint16_t marginBottom; // current margin bottom (number of rows above + 1)
       uint16_t historyRows;  // number of history (off-screen) rows with data
+      uint16_t historyHead;  // with margins: offset of next history row to save
       uint16_t viewOffset;   // how many rows above top row does the view start?
       bool margins = false;  // are there (non-default) top/bottom margins set?
 
@@ -144,6 +145,7 @@ namespace zutty
             static_cast <uint8_t> (SelectSnapTo::COUNT));
       }
 
+      void saveHistoryRow ();
       void vscrollSelection (int vertOffset);
       void invalidateSelection (const Rect&& damage);
 

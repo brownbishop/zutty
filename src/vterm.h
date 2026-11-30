@@ -120,6 +120,11 @@ namespace zutty
                     bool userInput = false);
       int writePty (const char* cstr, bool userInput = false);
 
+      // Data that could not be written right away is queued until the
+      // pty is writable again (see flushPty)
+      bool hasPendingWrite () const { return writePos < writeBuf.size (); }
+      bool flushPty ();
+
       bool readPty ();
 
       const MouseTrackingState& getMouseTrackingState () const;
@@ -160,6 +165,8 @@ namespace zutty
       const InputSpec * selectInputSpecs ();
       const InputSpec & getInputSpec (VtKey key);
 
+      Point selectPoint (int pX, int pY);
+
       void unhandledInput (unsigned char ch);
       void traceNormalInput ();
       void resetTerminal ();
@@ -168,12 +175,20 @@ namespace zutty
       void clearScreen ();
       void fillScreen (uint16_t ch);
 
+      enum class StringState: uint8_t
+      {
+         Null,
+         DCS,
+         OSC
+      };
+
       enum class InputState: uint8_t
       {
          Normal,
          IgnoreSequence,
          Escape,
          Escape_VT52,
+         Esc_Ignore,
          Esc_SPC,
          Esc_Hash,
          Esc_Pct,
@@ -188,11 +203,8 @@ namespace zutty
          CSI_Dollar,
          CSI_priv_Dollar,
          DCS,
-         DCS_Esc,
          Sixel,
-         Sixel_Esc,
          OSC,
-         OSC_Esc,
          VT52_CUP_Arg1,
          VT52_CUP_Arg2
       };
@@ -204,6 +216,7 @@ namespace zutty
          "IgnoreSequence",
          "Escape",
          "Escape_VT52",
+         "Esc_Ignore",
          "Esc_SPC",
          "Esc_Hash",
          "Esc_Pct",
@@ -218,11 +231,8 @@ namespace zutty
          "CSI_Dollar",
          "CSI_priv_Dollar",
          "DCS",
-         "DCS_Esc",
          "Sixel",
-         "Sixel_Esc",
          "OSC",
-         "OSC_Esc",
          "VT52_CUP_Arg1",
          "VT52_CUP_Arg2"
          };
@@ -233,6 +243,8 @@ namespace zutty
 
       void normalizeCursorPos ();
       bool isCursorInsideMargins ();
+      uint16_t rightEdge ();
+      uint16_t originRow (uint16_t row);
       void eraseRow (uint16_t pY);
       void eraseRows (uint16_t startY, uint16_t count);
       void copyRow (uint16_t dstY, uint16_t srcY);
@@ -246,6 +258,7 @@ namespace zutty
       void inputGraphicChar (unsigned char ch);
       bool joinPrevGlyph (uint32_t pt, int w);
       void placeGraphicChar ();
+      void jumpToPrevTabStop ();
       void jumpToNextTabStop ();
       void setFgFromPalIx ();
       void setBgFromPalIx ();
@@ -257,6 +270,7 @@ namespace zutty
 
       void esc_DCS (unsigned char fin); // Designate Character Set
       bool esc_IND ();       // Index
+      bool esc_IND_keepState ();
       void esc_RI ();        // Reverse Index
       void esc_NEL ();       // Next Line
       void esc_BI ();        // Back Index
@@ -274,6 +288,7 @@ namespace zutty
       void csi_CUD ();       // Cursor Down
       void csi_CUF ();       // Cursor Forward
       void csi_CUB ();       // Cursor Backward
+      void csi_CUB (int arg);
       void csi_CNL ();       // Cursor Next Line
       void csi_CPL ();       // Cursor Previous Line
       void csi_CHA ();       // Cursor Character Absolute
@@ -283,6 +298,8 @@ namespace zutty
       void csi_VPR ();       // Line Position Relative
       void csi_CUP ();       // Cursor Position a.k.a. HVP
       void csi_SU ();        // Pan Down / Scroll Up
+      void csi_SU (int arg);
+      void csi_SU_keepState (int arg);
       void csi_SD ();        // Pan Up / Scroll Down
       void csi_CHT ();       // Character Tabulation
       void csi_CBT ();       // Character Backwards Tabulation
@@ -397,18 +414,26 @@ namespace zutty
       bool hasFocus = false;
 
       unsigned char inputBuf [32 * 1024];
+      std::string writeBuf;   // pending output to the pty
+      size_t writePos = 0;    // position of unwritten data in writeBuf
+      size_t writeReplies = 0; // bytes of non-user input queued in writeBuf
+      bool writeDropping = false; // dropping replies until writeBuf drains
+      constexpr const static size_t Max_Write_Replies = 1024 * 1024;
       int readPos = 0;
       int lastEscBegin = 0;
       int lastNormalBegin = 0;
       int lastStopPos = 0;
 
+      StringState stringState = StringState::Null;
       InputState inputState = InputState::Normal;
-      constexpr const static size_t maxEscOps = 16;
+      constexpr const static size_t maxEscOps = 32;
       uint32_t inputOps [maxEscOps];
       // for k > 0: was inputOps [k] separated by ':' (a sub-parameter)?
       bool inputOpsSub [maxEscOps];
       bool hasSubParams = false;
       size_t nInputOps = 0;
+      bool inputOpsFull = false;
+      bool csiStart = false;
       Utf8Decoder utf8dec;
       std::vector <unsigned char> argBuf;
       unsigned char scsDst;  // Select charset / destination designator
@@ -497,6 +522,10 @@ namespace zutty
       struct SavedCursor_DEC: SavedCursor_SCO
       {
          CharVdev::Cell attrs;
+         int fgPalIx;
+         int bgPalIx;
+         Color rgb_fg;
+         Color rgb_bg;
          OriginMode originMode = OriginMode::Absolute;
          CharsetState charsetState = CharsetState {};
          // NYI: selective erase mode

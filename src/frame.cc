@@ -30,6 +30,7 @@ namespace zutty
       , marginTop (0)
       , marginBottom (nRows + saveLines)
       , historyRows (0)
+      , historyHead (0)
       , viewOffset (0)
       , margins (false)
       , cells (CharVdev::make_cells (nCols, nRows + saveLines))
@@ -45,7 +46,15 @@ namespace zutty
    {
       viewOffset = 0;
       historyRows = 0;
+      historyHead = 0;
       expose ();
+   }
+
+   void
+   Frame::getMargins (uint16_t& marginTop_, uint16_t& marginBottom_) const
+   {
+      marginTop_ = marginTop;
+      marginBottom_ = margins ? marginBottom : nRows;
    }
 
    void
@@ -71,8 +80,7 @@ namespace zutty
 
    void
    Frame::resize (uint16_t winPx_, uint16_t winPy_,
-                  uint16_t nCols_, uint16_t nRows_,
-                  uint16_t& marginTop_, uint16_t& marginBottom_)
+                  uint16_t nCols_, uint16_t nRows_)
    {
       if (winPx == winPx_ && winPy == winPy_)
          return;
@@ -105,11 +113,12 @@ namespace zutty
       nCols = nCols_;
       nRows = nRows_;
       scrollHead = 0;
-      marginTop = marginTop_ = 0;
-      marginBottom_ = nRows;
+      historyHead = 0;
+      marginTop = 0;
       marginBottom = nRows + saveLines;
       margins = false;
       viewOffset = 0;
+      selection.clear ();
       damage.totalCells = nCols * (nRows + saveLines);
       highMemUsageReport ();
    }
@@ -168,6 +177,7 @@ namespace zutty
             --ret.tl.x;
 
          cp = getViewRowPtr (ret.br.y);
+         ret.br.x = std::min (ret.br.x, nCols - 1);
          while (ret.br.x > 0 && cp [ret.br.x].getId () == ' ')
             --ret.br.x;
          while (ret.br.x < nCols && cp [ret.br.x].getId () != ' ')
@@ -350,13 +360,14 @@ namespace zutty
    void
    Frame::unwrapCellStorage ()
    {
-      if (scrollHead == marginTop)
+      if (scrollHead == marginTop && historyHead == 0)
          return;
 
       auto newCells = CharVdev::make_cells (nCols, nRows + saveLines);
       copyAllCells (newCells.get ());
       cells = std::move (newCells);
       scrollHead = marginTop;
+      historyHead = 0;
    }
 
    void

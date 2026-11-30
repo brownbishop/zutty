@@ -88,41 +88,58 @@ namespace zutty
    inline void
    Vterm::unhandledInput (unsigned char ch)
    {
-      logE << "Unhandled input char '" << ch << "' (" << (int)ch
-           << ") in state " << strInputState (inputState)
-           << ". Escape sequence so far: "
-           << dumpBuffer (inputBuf + lastEscBegin, inputBuf + readPos + 1);
+      switch (inputState)
+      {
+      case InputState::Esc_Ignore:
+      case InputState::IgnoreSequence:
+         break;
+      default:
+         logE << "Unhandled input char '" << ch << "' (" << (int)ch
+              << ") in state " << strInputState (inputState)
+              << ". Escape sequence so far: "
+              << dumpBuffer (inputBuf + lastEscBegin, inputBuf + readPos + 1);
+         break;
+      }
 
-      // Within a control sequence, an unexpected parameter or intermediate
-      // byte means a sequence we do not know: skip it up to its final byte
-      // rather than printing the rest of it.
-      const bool inCsi = inputState == InputState::CSI ||
-                         inputState == InputState::CSI_priv ||
-                         inputState == InputState::CSI_GT ||
-                         inputState == InputState::CSI_SPC ||
-                         inputState == InputState::CSI_Bang ||
-                         inputState == InputState::CSI_Quote ||
-                         inputState == InputState::CSI_DblQuote;
-      if (inCsi && ch >= 0x20 && ch <= 0x3f)
-         setState (InputState::IgnoreSequence);
-      else
-         setState (InputState::Normal);
+      switch (inputState)
+      {
+      case InputState::Escape:
+      case InputState::Escape_VT52:
+      case InputState::Esc_Ignore:
+      case InputState::Esc_SPC:
+      case InputState::Esc_Hash:
+      case InputState::Esc_Pct:
+         if ((ch >= '\x20' && ch <= '\x2f') || (ch == '\x7f'))
+            setState (InputState::Esc_Ignore);
+         else
+            setState (InputState::Normal);
+         break;
+      default:
+         if (ch >= '\x40' && ch <= '\x7e') // DEC-STD-070: final chars
+            setState (InputState::Normal);
+         else
+            setState (InputState::IgnoreSequence);
+         break;
+      }
    }
 
    inline void
    Vterm::traceNormalInput ()
    {
    #ifdef DEBUG
-      if (lastNormalBegin < readPos)
+      if (inputState == InputState::Normal)
       {
-         auto dumpbufs = dumpBuffer (inputBuf + lastNormalBegin,
-                                     inputBuf + readPos);
-         if (dumpbufs.length ())
+         if (lastNormalBegin < readPos)
          {
-            logT << "Inserted: " << dumpbufs;
+            auto dumpbufs = dumpBuffer (inputBuf + lastNormalBegin,
+                                        inputBuf + readPos);
+            if (dumpbufs.length ())
+            {
+               logT << "Inserted: " << dumpbufs;
+            }
          }
+         lastNormalBegin = readPos + 1;
       }
-      lastNormalBegin = readPos + 1;
    #endif // DEBUG
    }
 
@@ -258,6 +275,7 @@ namespace zutty
       hMargin = 0;
       nColsEff = nCols;
 
+      stringState = StringState::Null;
       setState (InputState::Normal);
 
       if (haveOscHandler)
@@ -300,6 +318,9 @@ namespace zutty
       mouseTrk = MouseTrackingState {};
 
       tabStops.clear ();
+      for (int i = 1; i < 250; ++i) // should be plenty
+         tabStops.push_back (8 * i);
+
       cf->getSelection ().clear ();
    }
 
@@ -371,8 +392,8 @@ namespace zutty
       }
       else
       {
-         frame_pri.resize (winPx, winPy, nCols, nRows,
-                           marginTop, marginBottom);
+         frame_pri.resize (winPx, winPy, nCols, nRows);
+         frame_pri.getMargins (marginTop, marginBottom);
          cf = &frame_pri;
          cf->expose ();
          frame_alt.freeCells ();
@@ -414,7 +435,7 @@ namespace zutty
       static bool first = true;
       ssize_t n = read (ptyFd, inputBuf, sizeof (inputBuf));
       if (n < 0)
-         return true;
+         return errno != EAGAIN && errno != EINTR;
       else if (n == 0)
          return !first;
 
@@ -451,6 +472,14 @@ namespace zutty
    {
       return posX >= hMargin && posX < nColsEff &&
              posY >= marginTop && posY < marginBottom;
+   }
+
+   // N.B.: The cursor might be to the right of the right margin (e.g., set
+   // via CUP); in that case, the screen edge is the limit for it.
+   inline uint16_t
+   Vterm::rightEdge ()
+   {
+      return posX < nColsEff ? nColsEff : nCols;
    }
 
    inline void
@@ -602,7 +631,7 @@ namespace zutty
          auto& cont = cf->getCell (posY, posX);
          cont = attrs;
          cont.dwidth_cont = 1;
-         if (posX == nColsEff - 1)
+         if (posX == rightEdge () - 1)
             lastCol = true;
          else
             ++posX;
@@ -639,7 +668,7 @@ namespace zutty
          inp_CR ();
          inp_LF ();
       }
-      else if (w == 2 && autoWrapMode && posX == nColsEff - 1 && posX > 0)
+      else if (w == 2 && autoWrapMode && posX == rightEdge () - 1 && posX > 0)
       {
          // Wide character does not fit on the remainder of the line:
          // leave the last column empty and wrap (as xterm does).
@@ -657,12 +686,13 @@ namespace zutty
          csi_ICH ();
       }
 
+      const uint16_t right = rightEdge ();
       const uint16_t cellX = posX;
       auto& c = cf->getCell (posY, posX);
       c = attrs;
       c.setId (pt);
 
-      if (w == 2 && posX < nColsEff - 1)
+      if (w == 2 && posX < right - 1)
       {
          c.dwidth = 1;
          auto& cont = cf->getCell (posY, ++posX);
@@ -672,7 +702,7 @@ namespace zutty
       else
          w = 1;
 
-      if (posX == nColsEff - 1)
+      if (posX == right - 1)
          lastCol = true;
       else
          ++posX;
@@ -697,7 +727,7 @@ namespace zutty
          eraseAttrs.inverse = 0;
          eraseAttrs.conceal = 0;
          eraseAttrs.crossedout = 0;
-         cf->eraseInRow (posY, posX, nColsEff - posX, eraseAttrs);
+         cf->eraseInRow (posY, posX, rightEdge () - posX, eraseAttrs);
       }
    }
 
@@ -713,24 +743,23 @@ namespace zutty
    }
 
    inline void
+   Vterm::jumpToPrevTabStop ()
+   {
+      // Set posX to previous tab stop
+      auto ts = std::lower_bound (tabStops.begin (), tabStops.end (), posX);
+      if (ts != tabStops.begin ())
+         posX = * (--ts);
+      else
+         posX = 0;
+      lastCol = false;
+   }
+
+   inline void
    Vterm::jumpToNextTabStop ()
    {
-      if (tabStops.empty ())
-      {
-         // Hard default of 8 chars limited to right margin
-         auto margin = isCursorInsideMargins () ? hMargin : 0;
-         do
-         {
-            posX = ((posX / 8) + 1) * 8;
-         } while (posX < margin);
-         posX = std::min ((int)posX, nColsEff - 1);
-      }
-      else
-      {
-         // Next tabstop column set, or the right margin
-         auto ts = std::lower_bound (tabStops.begin (), tabStops.end (), posX);
-         posX = (ts == tabStops.end ()) ? nCols - 1 : * ts;
-      }
+      // Next tabstop column set, or the right margin
+      auto ts = std::lower_bound (tabStops.begin (), tabStops.end (), posX + 1);
+      posX = std::min ((ts == tabStops.end ()) ? nColsEff - 1 : * ts, nColsEff - 1);
       lastCol = false;
    }
 
@@ -812,15 +841,12 @@ namespace zutty
    }
 
    inline bool
-   Vterm::esc_IND ()
+   Vterm::esc_IND_keepState ()
    {
-      TRACE_FUN;
       bool scrolled = false;
       if (posY == marginBottom - 1)
       {
-         nInputOps = 1;
-         inputOps [0] = 1;
-         csi_SU ();
+         csi_SU_keepState (1);
          scrolled = true;
       }
       else if (posY < nRows - 1)
@@ -828,8 +854,16 @@ namespace zutty
          ++posY;
          lastCol = false;
       }
-      setState (InputState::Normal);
       return scrolled;
+   }
+
+   inline bool
+   Vterm::esc_IND ()
+   {
+      TRACE_FUN;
+      bool rv = esc_IND_keepState ();
+      setState (InputState::Normal);
+      return rv;
    }
 
    inline void
@@ -950,8 +984,12 @@ namespace zutty
    Vterm::esc_HTS ()
    {
       TRACE_FUN;
-      tabStops.push_back (posX);
-      std::sort (tabStops.begin (), tabStops.end ());
+      auto it = std::find (tabStops.begin (), tabStops.end (), posX);
+      if (it == tabStops.end ())
+      {
+         tabStops.push_back (posX);
+         std::sort (tabStops.begin (), tabStops.end ());
+      }
       setState (InputState::Normal);
    }
 
@@ -988,7 +1026,6 @@ namespace zutty
          posX = savedCursor_SCO.posX;
          posY = savedCursor_SCO.posY;
          normalizeCursorPos ();
-         savedCursor_SCO.isSet = false;
       }
       setState (InputState::Normal);
    }
@@ -1001,6 +1038,10 @@ namespace zutty
       savedCursor_DEC->posY = posY;
       savedCursor_DEC->lastCol = lastCol;
       savedCursor_DEC->attrs = attrs;
+      savedCursor_DEC->fgPalIx = fgPalIx;
+      savedCursor_DEC->bgPalIx = bgPalIx;
+      savedCursor_DEC->rgb_fg = rgb_fg;
+      savedCursor_DEC->rgb_bg = rgb_bg;
       savedCursor_DEC->originMode = originMode;
       savedCursor_DEC->charsetState = charsetState;
       savedCursor_DEC->isSet = true;
@@ -1023,9 +1064,12 @@ namespace zutty
          normalizeCursorPos ();
          lastCol = savedCursor_DEC->lastCol;
          attrs = savedCursor_DEC->attrs;
+         fgPalIx = savedCursor_DEC->fgPalIx;
+         bgPalIx = savedCursor_DEC->bgPalIx;
+         rgb_fg = savedCursor_DEC->rgb_fg;
+         rgb_bg = savedCursor_DEC->rgb_bg;
          originMode = savedCursor_DEC->originMode;
          charsetState = savedCursor_DEC->charsetState;
-         savedCursor_DEC->isSet = false;
       }
       setState (InputState::Normal);
    }
@@ -1070,10 +1114,8 @@ namespace zutty
    }
 
    inline void
-   Vterm::csi_CUB ()
+   Vterm::csi_CUB (int arg)
    {
-      TRACE_FUN;
-      int arg = inputOps [0] ? inputOps [0] : 1;
       if (posX >= hMargin)
          arg = std::min (arg, posX - hMargin);
       else
@@ -1082,6 +1124,13 @@ namespace zutty
          arg = std::min (arg + 1, (int)posX);
       posX -= arg;
       lastCol = false;
+   }
+
+   inline void
+   Vterm::csi_CUB ()
+   {
+      TRACE_FUN;
+      csi_CUB (inputOps [0] ? inputOps [0] : 1);
       setState (InputState::Normal);
    }
 
@@ -1136,9 +1185,7 @@ namespace zutty
    Vterm::csi_VPA ()
    {
       TRACE_FUN;
-      uint16_t row = inputOps [0] ? inputOps [0] : 1;
-      row = std::max ((uint16_t)1, std::min (row, nRows));
-      posY = row - 1;
+      posY = originRow (inputOps [0] ? inputOps [0] : 1);
       lastCol = false;
       setState (InputState::Normal);
    }
@@ -1155,26 +1202,34 @@ namespace zutty
       setState (InputState::Normal);
    }
 
-   inline void
-   Vterm::csi_CUP ()
+   // Convert a (1-based) row parameter to an on-screen row position,
+   // relative to the scrolling region in origin mode
+   inline uint16_t
+   Vterm::originRow (uint16_t row)
    {
-      TRACE_FUN;
-      uint16_t row = inputOps [0] ? inputOps [0] : 1;
-      uint16_t col = (nInputOps > 1 && inputOps [1]) ? inputOps [1] : 1;
       switch (originMode)
       {
       case OriginMode::Absolute:
          row = std::max ((uint16_t)1, std::min (row, nRows)) - 1;
          break;
       case OriginMode::ScrollingRegion:
-         row = std::max ((uint16_t)1, std::min (row, marginBottom)) - 1;
+         row = std::max (1, std::min ((int)row, marginBottom - marginTop)) - 1;
          row += marginTop;
          break;
       }
+      return row;
+   }
+
+   inline void
+   Vterm::csi_CUP ()
+   {
+      TRACE_FUN;
+      uint16_t row = inputOps [0] ? inputOps [0] : 1;
+      uint16_t col = (nInputOps > 1 && inputOps [1]) ? inputOps [1] : 1;
       col = std::max ((uint16_t)1, std::min (col, nCols)) - 1;
 
       posX = col;
-      posY = row;
+      posY = originRow (row);
       lastCol = false;
       setState (InputState::Normal);
       logT << "Cursor positioned to (" << posY << "," << posX << ")"
@@ -1182,13 +1237,11 @@ namespace zutty
    }
 
    inline void
-   Vterm::csi_SU ()
+   Vterm::csi_SU_keepState (int arg)
    {
-      TRACE_FUN;
-      uint16_t arg = inputOps [0] ? inputOps [0] : 1;
+      arg = std::min (arg, marginBottom - marginTop);
       if (horizMarginMode)
       {
-         arg = std::min ((int)arg, marginBottom - marginTop);
          deleteRows (marginTop, arg);
       }
       else
@@ -1197,7 +1250,20 @@ namespace zutty
          eraseRows (marginBottom - arg, arg);
          lastCol = false;
       }
+   }
+
+   inline void
+   Vterm::csi_SU (int arg)
+   {
+      TRACE_FUN;
+      csi_SU_keepState (arg);
       setState (InputState::Normal);
+   }
+
+   inline void
+   Vterm::csi_SU ()
+   {
+      csi_SU (inputOps [0] ? inputOps [0] : 1);
    }
 
    inline void
@@ -1205,9 +1271,9 @@ namespace zutty
    {
       TRACE_FUN;
       uint16_t arg = inputOps [0] ? inputOps [0] : 1;
+      arg = std::min ((int)arg, marginBottom - marginTop);
       if (horizMarginMode)
       {
-         arg = std::min ((int)arg, marginBottom - marginTop);
          insertRows (marginTop, arg);
       }
       else
@@ -1238,25 +1304,8 @@ namespace zutty
       TRACE_FUN;
       uint16_t arg = inputOps [0] ? inputOps [0] : 1;
       for (uint16_t k = 0; k < arg; ++k)
-      {
-         if (tabStops.empty ())
-         {
-            if (posX > 0 && posX % 8 == 0)
-               posX -= 8;
-            else
-               posX = (posX / 8) * 8;
-         }
-         else
-         {
-            // Set posX to previous tab stop
-            auto ts = std::lower_bound (tabStops.begin (), tabStops.end (), posX);
-            if (ts != tabStops.begin ())
-               posX = * (--ts);
-            else
-               posX = 0;
-         }
-         lastCol = false;
-      }
+         jumpToPrevTabStop ();
+
       setState (InputState::Normal);
    }
 
@@ -1403,7 +1452,7 @@ namespace zutty
    {
       TRACE_FUN;
       uint32_t arg = inputOps [0] ? inputOps [0] : 1;
-      uint32_t len = nColsEff - posX;
+      uint32_t len = rightEdge () - posX;
       arg = std::min (arg, len);
       cf->eraseInRow (posY, posX, arg, attrs);
       lastCol = false;
@@ -1510,7 +1559,7 @@ namespace zutty
       }
          break;
       case 3:
-         tabStops.clear ();
+         tabStops.clear (); // N.B.: do not reinitialize to every-8-cols!
          break;
       default:
          break;
@@ -1713,8 +1762,8 @@ namespace zutty
             {
                if (sub [0] == 5 && nSub >= 2)
                {
-                  palIx = u8 (sub [1]);
-                  return true;
+                  palIx = sub [1];
+                  return sub [1] < 256; // ignore out-of-range indices
                }
                if (sub [0] == 2 && nSub >= 4)
                {
@@ -1736,9 +1785,9 @@ namespace zutty
                   k = nInputOps;
                   return false;
                }
-               palIx = u8 (inputOps [k + 2]);
+               palIx = inputOps [k + 2];
                k += 2;
-               return true;
+               return palIx < 256; // ignore out-of-range indices
             case 2:
                if (k + 4 >= nInputOps)
                {
@@ -1771,6 +1820,8 @@ namespace zutty
             attrs.crossedout = 0;
             fg = &attrs.fg;
             bg = &attrs.bg;
+            rgb_fg = opts.fg;
+            rgb_bg = opts.bg;
             fgPalIx = defaultFgPalIx;
             setFgFromPalIx ();
             bgPalIx = defaultBgPalIx;
@@ -1817,7 +1868,11 @@ namespace zutty
                setFgFromPalIx ();
             }
             break;
-         case 39: fgPalIx = defaultFgPalIx; setFgFromPalIx (); break;
+         case 39:
+            rgb_fg = opts.fg;
+            fgPalIx = defaultFgPalIx;
+            setFgFromPalIx ();
+            break;
 
          // standard backgrounds
          case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47:
@@ -1834,7 +1889,11 @@ namespace zutty
                setBgFromPalIx ();
             }
             break;
-         case 49: bgPalIx = defaultBgPalIx; setBgFromPalIx (); break;
+         case 49:
+            rgb_bg = opts.bg;
+            bgPalIx = defaultBgPalIx;
+            setBgFromPalIx ();
+            break;
 
          // underline colour: not supported, but parse to skip its arguments
          case 58: parseExtColor (palIx, rgb); break;
@@ -1858,8 +1917,6 @@ namespace zutty
             break;
          }
       }
-      rgb_fg = opts.fg;
-      rgb_bg = opts.bg;
       setState (InputState::Normal);
    }
 
@@ -1871,14 +1928,14 @@ namespace zutty
     * 21 - horizontal scrolling
     * 22 - color
     */
-   #define DEVICE_ID "64;1;9;15;21;22c"
-   #define DEVICE_ATTRS "64;1;4;9;15;21;22c" // with sixel
+   #define DEVICE_ID "64;1;9;15;21;22"
+   #define DEVICE_ATTRS "64;1;4;9;15;21;22" // DEVICE_ID with sixel
 
    inline void
    Vterm::csi_priDA ()
    {
       TRACE_FUN;
-      writePty ("\e[?" DEVICE_ATTRS);
+      writePty ("\e[?" DEVICE_ATTRS "c");
       setState (InputState::Normal);
    }
 
@@ -1886,7 +1943,7 @@ namespace zutty
    Vterm::csi_secDA ()
    {
       TRACE_FUN;
-      writePty ("\e[>64;0;0c"); // VT520
+      writePty ("\e[>41;0;0c"); // VT420
       setState (InputState::Normal);
    }
 
@@ -1920,10 +1977,14 @@ namespace zutty
    {
       TRACE_FUN;
 
-      // Save current attrs
+      // Save current attrs (including the colors they are derived from)
       CharVdev::Cell origAttrs = attrs;
       Color* origFg = &attrs.fg;
       Color* origBg = &attrs.bg;
+      int origFgPalIx = fgPalIx;
+      int origBgPalIx = bgPalIx;
+      Color origRgbFg = rgb_fg;
+      Color origRgbBg = rgb_bg;
 
       resetAttrs ();
       fillScreen ('E');
@@ -1932,6 +1993,10 @@ namespace zutty
       fg = origFg;
       bg = origBg;
       attrs = origAttrs;
+      fgPalIx = origFgPalIx;
+      bgPalIx = origBgPalIx;
+      rgb_fg = origRgbFg;
+      rgb_bg = origRgbBg;
 
       setState (InputState::Normal);
    }
@@ -1978,7 +2043,7 @@ namespace zutty
       {
          // DECSCL
          if (compatLevel == CompatibilityLevel::VT400)
-            writePty ("\eP1$r" DEVICE_ID "\e\\");
+            writePty ("\eP1$r64;1\"p\e\\");
       }
       else
       {
@@ -2061,12 +2126,13 @@ namespace zutty
          {
             if (r > 0)
                esc_IND ();
-            for (int c = 0; c < cols && startX + c < nColsEff; ++c)
+            const uint16_t right = rightEdge ();
+            for (int c = 0; c < cols && startX + c < right; ++c)
                putTile (posY, startX + c, c, r);
          }
 
          if (sixelScrollsRight)
-            posX = std::min (startX + cols, nColsEff - 1);
+            posX = std::min (startX + cols, rightEdge () - 1);
          else
          {
             esc_IND ();
