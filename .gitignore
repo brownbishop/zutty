@@ -3,4 +3,3 @@
 build/
 README.html
 doc/*.html
-__pycache__/
