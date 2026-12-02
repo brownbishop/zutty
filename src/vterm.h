@@ -115,7 +115,7 @@ namespace zutty
       };
 
       int writePty (VtKey key, VtModifier modifiers = VtModifier::none,
-                    bool userInput = false);
+                    bool userInput = false, bool numLock = false);
       int writePty (uint8_t ch, VtModifier modifiers = VtModifier::none,
                     bool userInput = false);
       int writePty (const char* cstr, bool userInput = false);
@@ -244,6 +244,7 @@ namespace zutty
       void normalizeCursorPos ();
       bool isCursorInsideMargins ();
       uint16_t rightEdge ();
+      void homeCursor ();
       uint16_t originRow (uint16_t row);
       void eraseRow (uint16_t pY);
       void eraseRows (uint16_t startY, uint16_t count);
@@ -440,6 +441,7 @@ namespace zutty
       unsigned char scsMod;  // Select charset / selector (intermediate)
 
       VtModifier modifiers = VtModifier::none;
+      bool numLock = false;
 
       // Terminal state - N.B.: keep resetTerminal () in sync with this!
 

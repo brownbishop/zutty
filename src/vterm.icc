@@ -482,6 +482,24 @@ namespace zutty
       return posX < nColsEff ? nColsEff : nCols;
    }
 
+   // Move the cursor to the home position (relative to the margins in
+   // origin mode)
+   inline void
+   Vterm::homeCursor ()
+   {
+      if (originMode == OriginMode::Absolute)
+      {
+         posX = 0;
+         posY = 0;
+      }
+      else
+      {
+         posX = hMargin;
+         posY = marginTop;
+      }
+      lastCol = false;
+   }
+
    inline void
    Vterm::eraseRow (uint16_t pY)
    {
@@ -1491,17 +1509,7 @@ namespace zutty
          }
       }
 
-      if (originMode == OriginMode::Absolute)
-      {
-         posX = 0;
-         posY = 0;
-      }
-      else
-      {
-         posX = hMargin;
-         posY = marginTop;
-      }
-      lastCol = false;
+      homeCursor ();
       setState (InputState::Normal);
    }
 
@@ -1531,17 +1539,7 @@ namespace zutty
          }
       }
 
-      if (originMode == OriginMode::Absolute)
-      {
-         posX = 0;
-         posY = 0;
-      }
-      else
-      {
-         posX = hMargin;
-         posY = marginTop;
-      }
-      lastCol = false;
+      homeCursor ();
       setState (InputState::Normal);
    }
 
@@ -1629,7 +1627,7 @@ namespace zutty
          case 3: switchColMode (ColMode::C132); break;
          case 4: logT << "DECSCLM: Set smooth scroll" << std::endl; break;
          case 5: logU << "DECSCNM: Set inverse video mode" << std::endl; break;
-         case 6: originMode = OriginMode::ScrollingRegion; break;
+         case 6: originMode = OriginMode::ScrollingRegion; homeCursor (); break;
          case 7: autoWrapMode = true; break;
          case 8: logU << "DECARM: Set auto-repeat mode" << std::endl; break;
          case 9: mouseTrk.mode = MouseTrackingMode::X10_Compat; break;
@@ -1681,7 +1679,7 @@ namespace zutty
          case 3: switchColMode (ColMode::C80); break;
          case 4: logT << "DECSCLM: Set jump scroll" << std::endl; break;
          case 5: logU << "DECSCNM: Set normal video mode" << std::endl; break;
-         case 6: originMode = OriginMode::Absolute; break;
+         case 6: originMode = OriginMode::Absolute; homeCursor (); break;
          case 7: autoWrapMode = false; break;
          case 8: logU << "DECARM: Reset auto-repeat mode" << std::endl; break;
          case 9: case 1000: case 1002: case 1003:
