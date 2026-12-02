@@ -111,7 +111,7 @@ namespace zutty
       };
 
       int writePty (VtKey key, VtModifier modifiers = VtModifier::none,
-                    bool userInput = false);
+                    bool userInput = false, bool numLock = false);
       int writePty (uint8_t ch, VtModifier modifiers = VtModifier::none,
                     bool userInput = false);
       int writePty (const char* cstr, bool userInput = false);
@@ -395,6 +395,7 @@ namespace zutty
       unsigned char scsMod;  // Select charset / selector (intermediate)
 
       VtModifier modifiers = VtModifier::none;
+      bool numLock = false;
 
       // Terminal state - N.B.: keep resetTerminal () in sync with this!
 

@@ -698,7 +698,8 @@ namespace zutty
    }
 
    int
-   Vterm::writePty (VtKey key, VtModifier modifiers_, bool userInput)
+   Vterm::writePty (VtKey key, VtModifier modifiers_, bool userInput,
+                    bool numLock_)
    {
 #ifdef DEBUG
       if (key == VtKey::Print)
@@ -708,6 +709,7 @@ namespace zutty
       }
 #endif
       modifiers = modifiers_;
+      numLock = numLock_;
       const auto& spec = getInputSpec (key);
       if (modifiers == VtModifier::none)
       {
@@ -954,7 +956,8 @@ namespace zutty
          },
 
          { [this] () { return (compatLevel == CompatibilityLevel::VT52 &&
-                               keypadMode == KeypadMode::Application); },
+                               keypadMode == KeypadMode::Application &&
+                               numLock == false); },
            is_VT52_KeypadKeys
          },
          { [this] () { return (compatLevel == CompatibilityLevel::VT52); },
@@ -965,10 +968,12 @@ namespace zutty
          },
 
          { [this] () { return (modifiers != Mod::none &&
-                               keypadMode == KeypadMode::Application); },
+                               keypadMode == KeypadMode::Application &&
+                               numLock == false); },
            is_Mod_Appl_KeypadKeys
          },
-         { [this] () { return (keypadMode == KeypadMode::Application); },
+         { [this] () { return (keypadMode == KeypadMode::Application &&
+                               numLock == false); },
            is_Appl_KeypadKeys
          },
          { [this] () { return (modifiers != Mod::none); },

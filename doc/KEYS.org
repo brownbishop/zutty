@@ -124,10 +124,11 @@ is shared between VT100 and VT52.
 
 Some keys are received from X with different keysyms based on the
 NumLock state; for these keys, the second column shows the keysym with
-NumLock off.  In VT100 App mode with NumLock on, all keys generate
-their literals (as in normal mode), but see further below regarding
-the Shift key.  With NumLock off, mappings are generated as per the
-below table, depending on the terminal mode setting.
+NumLock off.  In App mode (both VT100 and VT52) with NumLock on, all
+keys generate their literals (as in normal mode), but see further
+below regarding the Shift key.  With NumLock off, mappings are
+generated as per the below table, depending on the terminal mode
+setting.
 
 | NumLock on   | NumLock off  | Normal | VT100 App | VT52 App |
 |--------------+--------------+--------+-----------+----------|

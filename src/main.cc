@@ -610,12 +610,16 @@ onKeyPress (XEvent& event, XIC& xic, int ptyFd)
    if (ks == XK_Num_Lock)
       return false;
 
+   // N.B.: NumLock overrides application keypad mode only for keys
+   // that yield a literal (e.g., not for Shift + KP_4 = KP_Left)
+   bool numLock = (xkevt.state & Mod2Mask) && nbytes == 1;
+
    switch (ks)
    {
-#define KEYSEND(XKey, VtKey)                    \
-      case XKey:                                \
-         logT << "Key: " #XKey << std::endl;    \
-         vt->writePty (VtKey, mod, true);       \
+#define KEYSEND(XKey, VtKey)                        \
+      case XKey:                                    \
+         logT << "Key: " #XKey << std::endl;        \
+         vt->writePty (VtKey, mod, true, numLock);  \
          return false
 
       KEYSEND (XK_0,                Key::K0);
